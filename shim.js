@@ -7,7 +7,7 @@
    Le chiavi restano solo su questo dispositivo (localStorage). */
 (() => {
 'use strict';
-const VERSION = '2026.12.14-2241';
+const VERSION = '2026.12.14-2250';
 window.DELTA_VERSION = VERSION;
 const CFG = 'delta-cfg';
 const cfg = (() => { try { return JSON.parse(localStorage.getItem(CFG)) || {}; } catch { return {}; } })();
@@ -379,13 +379,21 @@ function setup(first) {
     e.preventDefault();
     const d = Object.fromEntries(new FormData(f)); for (const k in d) d[k] = String(d[k]).trim();
     if (!d.gemini) return msg('Manca la chiave di Gemini.', 'bad');
+    d.repo = d.repo.replace(/^https?:\/\/(www\.)?github\.com\//i, '').replace(/\.git$/, '').replace(/\/+$/, '').split('/').slice(0, 2).join('/');
+    d.gh = d.gh.replace(/\s+/g, '');
     if (!/^[\w.-]+\/[\w.-]+$/.test(d.repo)) return msg('Scrivi il repository come proprietario/nome.', 'bad');
     if (!d.gh) return msg('Manca il token di GitHub.', 'bad');
     const old = {...cfg}; Object.assign(cfg, {gemini:d.gemini, gh:d.gh, gclient:d.gclient || ''});
     try {
       msg('Provo Gemini…'); MODELS = null; localStorage.removeItem('delta-models'); await gem('models?pageSize=5');
-      msg('Provo GitHub…'); const [o, r] = d.repo.split('/'); await gh(`/repos/${o}/${r}/contents/_Agente`);
-    } catch (x) { Object.assign(cfg, old); return msg(x.status === 404 ? 'Non trovo il repository o la cartella _Agente: controlla il nome e che il token includa quel repository.' : x.message, 'bad'); }
+      msg('Provo GitHub…'); const [o, r] = d.repo.split('/');
+      let me;
+      try { me = await gh('/user'); } catch (x) { throw x.status === 401 ? err('Il token di GitHub non è valido: ricopialo per intero (inizia con github_pat_).') : x; }
+      try { await gh(`/repos/${o}/${r}`); }
+      catch (x) { if (x.status !== 404) throw x; throw err(`Il token (account ${me.login}) non vede il repository ${o}/${r}. Controlla il nome; poi su GitHub apri il token → Edit → Repository access: scegli «Only select repositories» e seleziona ${r} (con «Public repositories» i repository privati non si vedono).`); }
+      try { await gh(`/repos/${o}/${r}/contents/_Agente`); }
+      catch (x) { if (x.status === 403) throw err('Il token vede il repository ma non può leggerne i file: nel token, Permissions → Repository permissions → Contents: «Read and write».'); if (x.status === 404) throw err(`Il token vede ${o}/${r} ma non può leggerne i file, oppure manca la cartella _Agente. Nel token metti Permissions → Contents: «Read and write».`); throw x; }
+    } catch (x) { Object.assign(cfg, old); return msg(x.message, 'bad'); }
     saveCfg(); localStorage.setItem('ares-repo', JSON.stringify(d.repo));
     if (repo() !== d.repo) localStorage.removeItem('ares-brain');
     msg('Tutto a posto, apro Delta…', 'ok'); setTimeout(() => location.reload(), 500);
