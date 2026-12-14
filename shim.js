@@ -1,0 +1,419 @@
+/* Delta: motore autonomo. Sostituisce i servizi di Claude con servizi gratuiti:
+   - AI: Google Gemini (piano gratuito, chiave di Google AI Studio)
+   - second brain: API di GitHub con un token personale
+   - chat salvate: IndexedDB sul dispositivo
+   - voce: sintesi e riconoscimento vocale del browser
+   - Gmail e Calendar (facoltativi): Google OAuth
+   Le chiavi restano solo su questo dispositivo (localStorage). */
+(() => {
+'use strict';
+const VERSION = '2026.12.14-2241';
+window.DELTA_VERSION = VERSION;
+const CFG = 'delta-cfg';
+const cfg = (() => { try { return JSON.parse(localStorage.getItem(CFG)) || {}; } catch { return {}; } })();
+const saveCfg = () => localStorage.setItem(CFG, JSON.stringify(cfg));
+const repo = () => { try { return JSON.parse(localStorage.getItem('ares-repo')) || ''; } catch { return ''; } };
+const mobile = /Android|iPhone|iPad|iPod/i.test(navigator.userAgent) || (navigator.maxTouchPoints > 1 && /Macintosh/.test(navigator.userAgent));
+const err = (msg, code, extra) => Object.assign(new Error(msg), {code}, extra || {});
+
+/* ---------- utilità ---------- */
+const blobB64 = b => new Promise((ok, ko) => { const r = new FileReader(); r.onload = () => ok(String(r.result).split(',')[1] || ''); r.onerror = ko; r.readAsDataURL(b); });
+const utf8B64 = s => { const by = new TextEncoder().encode(s); let bin = ''; for (let i = 0; i < by.length; i += 0x8000) bin += String.fromCharCode.apply(null, by.subarray(i, i + 0x8000)); return btoa(bin); };
+const b64url = s => utf8B64(s).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+async function toWav(blob) {
+  /* Gemini capisce WAV con certezza: converto il vocale (webm/mp4) in WAV mono 16 kHz */
+  const AC = window.AudioContext || window.webkitAudioContext; if (!AC) return blob;
+  const ac = new AC();
+  try {
+    const buf = await new Promise((ok, ko) => { blob.arrayBuffer().then(ab => { const p = ac.decodeAudioData(ab, ok, ko); if (p?.then) p.then(ok, ko); }, ko); });
+    const rate = 16000, n = Math.ceil(buf.duration * rate);
+    const oc = new OfflineAudioContext(1, Math.max(n, 1), rate);
+    const src = oc.createBufferSource(); src.buffer = buf; src.connect(oc.destination); src.start();
+    const pcm = (await oc.startRendering()).getChannelData(0);
+    const out = new DataView(new ArrayBuffer(44 + pcm.length * 2));
+    const w = (o, s) => { for (let i = 0; i < s.length; i++) out.setUint8(o + i, s.charCodeAt(i)); };
+    w(0, 'RIFF'); out.setUint32(4, 36 + pcm.length * 2, true); w(8, 'WAVE'); w(12, 'fmt ');
+    out.setUint32(16, 16, true); out.setUint16(20, 1, true); out.setUint16(22, 1, true); out.setUint32(24, rate, true);
+    out.setUint32(28, rate * 2, true); out.setUint16(32, 2, true); out.setUint16(34, 16, true); w(36, 'data'); out.setUint32(40, pcm.length * 2, true);
+    for (let i = 0; i < pcm.length; i++) out.setInt16(44 + i * 2, Math.max(-1, Math.min(1, pcm[i])) * 0x7fff, true);
+    return new Blob([out], {type:'audio/wav'});
+  } catch { return blob; } finally { ac.close?.(); }
+}
+
+/* ---------- AI: Google Gemini ---------- */
+const GEM = 'https://generativelanguage.googleapis.com/v1beta';
+async function gem(path, body, signal) {
+  let r;
+  try {
+    r = await fetch(`${GEM}/${path}${path.includes('?') ? '&' : '?'}key=${encodeURIComponent(cfg.gemini || '')}`,
+      {method:body ? 'POST' : 'GET', headers:body ? {'Content-Type':'application/json'} : {}, body:body ? JSON.stringify(body) : undefined, signal});
+  } catch (e) { if (signal?.aborted) throw e; throw err('non riesco a raggiungere Gemini: controlla la connessione', 'offline'); }
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) {
+    const m = j?.error?.message || '';
+    if (r.status === 429) throw err('limite gratuito di Gemini raggiunto per ora', 'rate_limited', {status:429});
+    if (r.status === 400 && /API key/i.test(m) || r.status === 403) throw err('la chiave di Gemini non è valida: controllala in Impostazioni → Connessioni', 'bad_key', {status:r.status});
+    throw err(`Gemini ha risposto con un errore (${r.status}${m ? ': ' + m.slice(0, 160) : ''})`, 'http', {status:r.status});
+  }
+  return j;
+}
+let MODELS = null;
+async function models() {
+  if (MODELS) return MODELS;
+  try { const c = JSON.parse(localStorage.getItem('delta-models')); if (c && Date.now() - c.at < 3 * 864e5 && c.key === (cfg.gemini || '').slice(-6)) return MODELS = c; } catch {}
+  let names = [];
+  try { names = ((await gem('models?pageSize=1000')).models || []).filter(m => (m.supportedGenerationMethods || []).includes('generateContent')).map(m => m.name.replace(/^models\//, '')); } catch {}
+  const bad = /preview|exp|tts|image|live|audio|thinking|embed|learnlm|gemma|vision|computer/;
+  const best = re => names.filter(n => re.test(n) && !bad.test(n)).sort((a, b) => parseFloat(b.match(/\d+(\.\d+)?/)?.[0] || 0) - parseFloat(a.match(/\d+(\.\d+)?/)?.[0] || 0))[0];
+  const flash = (names.includes('gemini-flash-latest') && 'gemini-flash-latest') || best(/^gemini-[\d.]+-flash$/) || 'gemini-2.5-flash';
+  const lite = (names.includes('gemini-flash-lite-latest') && 'gemini-flash-lite-latest') || best(/^gemini-[\d.]+-flash-lite$/) || flash;
+  MODELS = {flash, lite, at:Date.now(), key:(cfg.gemini || '').slice(-6)};
+  if (names.length) localStorage.setItem('delta-models', JSON.stringify(MODELS));
+  return MODELS;
+}
+const TYPES = {string:'STRING', number:'NUMBER', integer:'INTEGER', boolean:'BOOLEAN', array:'ARRAY', object:'OBJECT'};
+function schema(s) {
+  if (!s || typeof s !== 'object') return undefined;
+  const o = {};
+  if (s.type) o.type = TYPES[s.type] || String(s.type).toUpperCase();
+  if (s.description) o.description = s.description;
+  if (Array.isArray(s.enum)) o.enum = s.enum.map(String);
+  if (s.items) o.items = schema(s.items);
+  if (s.properties) { o.properties = {}; for (const [k, v] of Object.entries(s.properties)) o.properties[k] = schema(v); }
+  if (Array.isArray(s.required) && s.required.length) o.required = s.required;
+  return o;
+}
+const shrinkRes = v => { const s = typeof v === 'string' ? v : JSON.stringify(v ?? null); return s.length > 30000 ? s.slice(0, 30000) + '… (troncato)' : s; };
+async function gen(model, contents, extra, signal) {
+  return gem(`models/${model}:generateContent`, {contents, ...extra}, signal);
+}
+async function call(tier, contents, extra, signal) {
+  const m = await models();
+  const first = tier === 'quick' ? m.lite : m.flash;
+  try { return await gen(first, contents, extra, signal); }
+  catch (e) {
+    /* modello occupato o limite raggiunto: riprovo con l'altro modello gratuito */
+    if (signal?.aborted || !(e.status === 429 || e.status === 503 || e.status === 500 || e.status === 404)) throw e;
+    const alt = first === m.lite ? m.flash : m.lite;
+    if (alt === first) throw e;
+    return gen(alt, contents, extra, signal);
+  }
+}
+const textOf = c => (c?.content?.parts || []).filter(p => p.text && !p.thought).map(p => p.text).join('');
+function blocked(j) {
+  const why = j?.promptFeedback?.blockReason || j?.candidates?.[0]?.finishReason;
+  return err(why === 'SAFETY' || why ? `Gemini non ha risposto (${why})` : 'Gemini non ha dato una risposta', 'empty');
+}
+async function sample(prompt, opts = {}) {
+  const parts = [{text:String(prompt)}];
+  for (const b of opts.images || []) parts.push({inlineData:{mimeType:b.type || 'image/jpeg', data:await blobB64(b)}});
+  for (const b of opts.audio || []) { const w = await toWav(b); parts.push({inlineData:{mimeType:w.type || 'audio/wav', data:await blobB64(w)}}); }
+  const contents = [{role:'user', parts}];
+  const tools = opts.tools || [], byName = Object.fromEntries(tools.map(t => [t.name, t]));
+  const extra = {generationConfig:{temperature:opts.modelTier === 'complex' ? 0.6 : 0.8, ...(opts.json ? {responseMimeType:'application/json'} : {})}};
+  if (tools.length) extra.tools = [{functionDeclarations:tools.map(t => {
+    const p = schema(t.inputSchema); const d = {name:t.name, description:t.description || ''};
+    if (p && p.properties && Object.keys(p.properties).length) d.parameters = p;
+    return d;
+  })}];
+  for (let step = 0; step < 10; step++) {
+    const j = await call(opts.modelTier, contents, extra, opts.signal);
+    const cand = j?.candidates?.[0];
+    if (!cand?.content?.parts) throw blocked(j);
+    const calls = cand.content.parts.filter(p => p.functionCall);
+    if (!calls.length) { const text = textOf(cand); if (!text.trim() && step === 0 && !tools.length) throw blocked(j); return {text}; }
+    contents.push(cand.content);
+    const out = [];
+    for (const p of calls) {
+      const f = p.functionCall, t = byName[f.name];
+      let res;
+      try { res = t ? await t.execute(f.args || {}) : 'strumento sconosciuto'; } catch (e) { res = {errore:String(e?.message || e)}; }
+      if (opts.signal?.aborted) throw err('fermato', 'aborted');
+      out.push({functionResponse:{name:f.name, ...(f.id ? {id:f.id} : {}), response:{risultato:shrinkRes(res)}}});
+    }
+    contents.push({role:'user', parts:out});
+  }
+  const last = await call(opts.modelTier, [...contents, {role:'user', parts:[{text:'Basta strumenti: rispondi ora con quello che hai.'}]}], {generationConfig:extra.generationConfig}, opts.signal);
+  return {text:textOf(last?.candidates?.[0])};
+}
+sample.json = async (prompt, opts = {}) => {
+  const r = await sample(prompt, {...opts, tools:undefined, json:true});
+  const t = (r.text || '').replace(/^\s*```(?:json)?\s*|\s*```\s*$/g, '');
+  try { return JSON.parse(t); } catch { const m = t.match(/\{[\s\S]*\}/); if (m) return JSON.parse(m[0]); throw err('risposta non in JSON', 'bad_json'); }
+};
+sample.limits = async () => ({images:true, audio:true});
+sample.transcribe = async blob => {
+  const r = await sample('Trascrivi parola per parola questo messaggio vocale, nella sua lingua (di solito italiano). Scrivi solo il testo detto, senza commenti. Se non si sente nessuna parola, rispondi con una riga vuota.', {audio:[blob], modelTier:'quick'});
+  return (r.text || '').trim();
+};
+
+/* ---------- second brain: API di GitHub ---------- */
+const enc = p => String(p || '').split('/').filter(Boolean).map(encodeURIComponent).join('/');
+async function gh(path, opt = {}) {
+  let r;
+  try {
+    r = await fetch('https://api.github.com' + path, {...opt, cache:'no-store', headers:{Accept:'application/vnd.github+json', Authorization:'Bearer ' + cfg.gh, 'X-GitHub-Api-Version':'2022-11-28', ...(opt.body ? {'Content-Type':'application/json'} : {})}});
+  } catch { throw err('non riesco a raggiungere GitHub: controlla la connessione', 'offline'); }
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) {
+    if (r.status === 401) throw err('il token di GitHub non è valido o è scaduto: rinnovalo in Impostazioni → Connessioni', 'bad_token', {status:401});
+    if (r.status === 403) throw err('il token di GitHub non ha il permesso per questa operazione (serve Contents: lettura e scrittura)', 'forbidden', {status:403});
+    if (r.status === 404) throw err('non trovato (404)', 'not_found', {status:404});
+    throw err(`GitHub: ${j.message || r.status}`, 'http', {status:r.status});
+  }
+  return j;
+}
+async function ghRead({owner, repo, path}) {
+  const j = await gh(`/repos/${owner}/${repo}/contents/${enc(path)}`);
+  return {content:j};
+}
+async function ghWrite({owner, repo, path, content, message}) {
+  const url = `/repos/${owner}/${repo}/contents/${enc(path)}`;
+  for (let i = 0; i < 3; i++) {
+    let sha;
+    try { sha = (await gh(url)).sha; } catch (e) { if (e.status !== 404) throw e; }
+    try { return await gh(url, {method:'PUT', body:JSON.stringify({message:message || `delta: aggiorna ${path}`, content:utf8B64(String(content)), ...(sha ? {sha} : {})})}); }
+    catch (e) { if (e.status !== 409 && e.status !== 422 || i === 2) throw e; }
+  }
+}
+
+/* ---------- Gmail e Calendar (facoltativi) ---------- */
+const GSCOPE = 'https://www.googleapis.com/auth/gmail.readonly https://www.googleapis.com/auth/gmail.compose https://www.googleapis.com/auth/calendar.readonly';
+const gTok = () => { try { const t = JSON.parse(localStorage.getItem('delta-gtok')); return t && t.exp > Date.now() + 60000 ? t.tok : null; } catch { return null; } };
+function gsi() {
+  if (window.google?.accounts?.oauth2) return Promise.resolve();
+  return new Promise((ok, ko) => { const s = document.createElement('script'); s.src = 'https://accounts.google.com/gsi/client'; s.onload = ok; s.onerror = () => ko(err('non riesco a caricare l\'accesso Google')); document.head.appendChild(s); });
+}
+async function googleLogin() {
+  if (!cfg.gclient) throw err('manca il Client ID di Google');
+  await gsi();
+  return new Promise((ok, ko) => {
+    const c = google.accounts.oauth2.initTokenClient({client_id:cfg.gclient, scope:GSCOPE, callback:r => {
+      if (r.error || !r.access_token) return ko(err('accesso a Google non riuscito: ' + (r.error_description || r.error || '')));
+      localStorage.setItem('delta-gtok', JSON.stringify({tok:r.access_token, exp:Date.now() + (r.expires_in || 3600) * 1000})); ok();
+    }, error_callback:e => ko(err('accesso a Google annullato (' + (e?.type || 'errore') + ')'))});
+    c.requestAccessToken({prompt:''});
+  });
+}
+async function gapi(url, opt = {}) {
+  const t = gTok();
+  if (!t) throw err(cfg.gclient ? 'l\'accesso a Google è scaduto: apri Impostazioni → Connessioni e tocca «Collega Google» (dura un\'ora)' : 'Gmail e Calendar non sono collegati in Delta: si collegano da Impostazioni → Connessioni', 'google_off');
+  const r = await fetch(url, {...opt, headers:{Authorization:'Bearer ' + t, ...(opt.body ? {'Content-Type':'application/json'} : {})}});
+  const j = await r.json().catch(() => ({}));
+  if (r.status === 401) { localStorage.removeItem('delta-gtok'); throw err('l\'accesso a Google è scaduto: ricollegalo da Impostazioni → Connessioni', 'google_off'); }
+  if (!r.ok) throw err('Google: ' + (j?.error?.message || r.status));
+  return j;
+}
+const GM = 'https://gmail.googleapis.com/gmail/v1/users/me';
+async function gmailFetch({query, max_results}) {
+  const l = await gapi(`${GM}/messages?maxResults=${max_results || 15}&q=${encodeURIComponent(query || 'in:inbox')}`);
+  const messages = await Promise.all((l.messages || []).map(async ({id}) => {
+    const m = await gapi(`${GM}/messages/${id}?format=metadata&metadataHeaders=From&metadataHeaders=Subject`);
+    const h = n => (m.payload?.headers || []).find(x => x.name.toLowerCase() === n)?.value || '';
+    return {sender:h('from'), subject:h('subject'), messageTimestamp:new Date(+m.internalDate).toISOString(), preview:{body:m.snippet || ''}, labelIds:m.labelIds, display_url:`https://mail.google.com/mail/u/0/#all/${id}`};
+  }));
+  return {messages};
+}
+async function gmailDraft({recipient_email, subject, body}) {
+  const enc8 = s => `=?UTF-8?B?${utf8B64(s)}?=`;
+  const raw = [`To: ${recipient_email}`, `Subject: ${enc8(subject || '')}`, 'MIME-Version: 1.0', 'Content-Type: text/plain; charset=UTF-8', 'Content-Transfer-Encoding: base64', '', utf8B64(body || '')].join('\r\n');
+  return gapi(`${GM}/drafts`, {method:'POST', body:JSON.stringify({message:{raw:b64url(raw)}})}).then(() => ({ok:true}));
+}
+async function calList(a) {
+  const q = new URLSearchParams({timeMin:a.timeMin, timeMax:a.timeMax, singleEvents:'true', orderBy:'startTime', timeZone:a.timeZone || 'Europe/Rome', maxResults:'100'});
+  return gapi(`https://www.googleapis.com/calendar/v3/calendars/${encodeURIComponent(a.calendarId || 'primary')}/events?${q}`);
+}
+
+/* ---------- connettori: stessa forma delle risposte di Composio ---------- */
+const TOOLS = {
+  GITHUB_GET_REPOSITORY_CONTENT:ghRead,
+  GITHUB_CREATE_OR_UPDATE_FILE_CONTENTS:ghWrite,
+  GMAIL_FETCH_EMAILS:gmailFetch,
+  GMAIL_CREATE_EMAIL_DRAFT:gmailDraft,
+  GOOGLECALENDAR_EVENTS_LIST:calList,
+};
+const mcp = {async callTool(server, tool, args) {
+  const t = args?.tools?.[0], f = TOOLS[t?.tool_slug];
+  let response;
+  if (!f) response = {successful:false, error:'strumento non disponibile in Delta: ' + t?.tool_slug};
+  else try { response = {successful:true, data:await f(t.arguments || {})}; } catch (e) { response = {successful:false, error:String(e?.message || e)}; }
+  return {payload:{data:{results:[{response}]}}};
+}};
+
+/* ---------- chat salvate: IndexedDB sul dispositivo ---------- */
+let dbp = null;
+const idb = () => dbp || (dbp = new Promise((ok, ko) => {
+  const r = indexedDB.open('delta', 1);
+  r.onupgradeneeded = () => r.result.createObjectStore('docs');
+  r.onsuccess = () => ok(r.result); r.onerror = () => ko(r.error);
+}));
+const tx = async (mode, fn) => { const d = await idb(); return new Promise((ok, ko) => { const t = d.transaction('docs', mode); const s = t.objectStore('docs'); let out; Promise.resolve(fn(s)).then(v => out = v); t.oncomplete = () => ok(out); t.onerror = () => ko(t.error); t.onabort = () => ko(t.error || err('spazio esaurito', 'quota_exceeded')); }); };
+const req = r => new Promise((ok, ko) => { r.onsuccess = () => ok(r.result); r.onerror = () => ko(r.error); });
+const listeners = new Map();
+const K = (col, id) => col + '\u0001' + id;
+async function emit(col) {
+  for (const l of listeners.get(col) || []) l();
+}
+function collection(col) {
+  const docRef = id => ({
+    id,
+    async set(data) { await tx('readwrite', s => s.put(data, K(col, id))); emit(col); },
+    async update(p) { await tx('readwrite', async s => { const v = await req(s.get(K(col, id))); if (v) s.put({...v, ...p}, K(col, id)); }); emit(col); },
+    async delete() { await tx('readwrite', s => s.delete(K(col, id))); emit(col); },
+    async get() { const v = await tx('readonly', s => req(s.get(K(col, id)))); return {id, exists:!!v, data:() => v}; },
+  });
+  const query = (field, dir, n) => ({
+    orderBy:(f, d) => query(f, d || 'asc', n), limit:x => query(field, dir, x),
+    onSnapshot(cb, onErr) {
+      let alive = true;
+      const run = async () => {
+        try {
+          const all = await tx('readonly', s => Promise.all([req(s.getAll(IDBKeyRange.bound(col + '\u0001', col + '\u0001￿'))), req(s.getAllKeys(IDBKeyRange.bound(col + '\u0001', col + '\u0001￿')))]));
+          let rows = all[1].map((k, i) => ({id:String(k).split('\u0001')[1], v:all[0][i]}));
+          if (field) rows.sort((a, b) => ((a.v[field] > b.v[field]) - (a.v[field] < b.v[field])) * (dir === 'desc' ? -1 : 1));
+          if (n) rows = rows.slice(0, n);
+          if (alive) cb({docs:rows.map(r => ({id:r.id, data:() => r.v})), metadata:{fromCache:false}});
+        } catch (e) { onErr?.(e); }
+      };
+      if (!listeners.has(col)) listeners.set(col, new Set());
+      listeners.get(col).add(run); run();
+      return () => { alive = false; listeners.get(col)?.delete(run); };
+    },
+  });
+  return {
+    async add(data) { const id = Date.now().toString(36) + Math.random().toString(36).slice(2, 8); await docRef(id).set(data); return {id}; },
+    doc:docRef, ...query(null, 'asc', 0),
+  };
+}
+const db = {doc:path => ({collection:name => collection(path + '/' + name)}), collection};
+navigator.storage?.persist?.().catch(() => {});
+
+/* ---------- voce del browser ---------- */
+const tts = window.speechSynthesis ? (() => {
+  let token = 0;
+  const pick = () => { const v = speechSynthesis.getVoices().filter(x => /^it/i.test(x.lang)); return v.find(x => /google|natural|neural|premium|enhanced|alice|federica|elsa|isabella/i.test(x.name)) || v[0] || null; };
+  speechSynthesis.getVoices(); speechSynthesis.onvoiceschanged = () => {};
+  return {
+    speak(text, o = {}) {
+      speechSynthesis.cancel(); const my = ++token;
+      const parts = String(text).match(/[^.!?…\n]+[.!?…]*|\n+/g)?.map(s => s.trim()).filter(Boolean) || [String(text)];
+      const chunks = []; for (const p of parts) { if (chunks.length && (chunks[chunks.length - 1] + ' ' + p).length < 220) chunks[chunks.length - 1] += ' ' + p; else chunks.push(p); }
+      return chunks.reduce((pr, c) => pr.then(() => my !== token ? null : new Promise((ok, ko) => {
+        const u = new SpeechSynthesisUtterance(c); u.lang = 'it-IT'; const v = pick(); if (v) u.voice = v; u.rate = o.rate || 1;
+        u.onend = () => ok(); u.onerror = e => (e.error === 'interrupted' || e.error === 'canceled') ? ok() : ko(err('voce non disponibile', e.error));
+        speechSynthesis.speak(u);
+      })), Promise.resolve());
+    },
+    stop() { token++; speechSynthesis.cancel(); },
+  };
+})() : null;
+
+const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+const dictation = SR ? (() => {
+  const fin = [], par = [], st = []; let r = null, stopWait = null;
+  return {
+    /* sul telefono il microfono non si può usare insieme alla registrazione: lì trascrive Gemini */
+    solo:mobile,
+    onFinal:f => fin.push(f), onPartial:f => par.push(f), onState:f => st.push(f),
+    start() {
+      return new Promise((ok, ko) => {
+        try { r?.abort(); } catch {}
+        const me = r = new SR(); let started = false;
+        me.lang = 'it-IT'; me.continuous = !mobile; me.interimResults = true;
+        me.onstart = () => { started = true; st.forEach(f => f({state:'listening'})); ok(); };
+        me.onresult = e => { let a = '', b = ''; for (let i = e.resultIndex; i < e.results.length; i++) { const x = e.results[i]; if (x.isFinal) a += x[0].transcript; else b += x[0].transcript; } if (a.trim()) fin.forEach(f => f({text:a.trim()})); par.forEach(f => f({text:b})); };
+        me.onerror = e => { if (!started) ko(err('microfono non disponibile', e.error === 'not-allowed' || e.error === 'service-not-allowed' ? 'not_granted' : e.error)); };
+        me.onend = () => { if (r === me) r = null; st.forEach(f => f({state:'idle'})); stopWait?.(); stopWait = null; if (!started) ko(err('microfono non disponibile', 'ended')); };
+        try { me.start(); } catch (e) { ko(err('microfono non disponibile', 'busy')); }
+      });
+    },
+    stop() { return new Promise(ok => { if (!r) return ok(); stopWait = ok; try { r.stop(); } catch { ok(); } setTimeout(ok, 2500); }); },
+  };
+})() : null;
+
+/* ---------- impostazioni: connessioni ---------- */
+const ready = () => !!(cfg.gemini && cfg.gh && repo());
+const css = `#dset{position:fixed;inset:0;z-index:999;display:grid;place-items:center;background:var(--bg,#000);color:var(--ink,#fff);overflow:auto;padding:max(20px,env(safe-area-inset-top)) 16px max(20px,env(safe-area-inset-bottom));font:16px/1.4 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif}
+#dset form{width:min(480px,100%);display:flex;flex-direction:column;gap:14px}
+#dset h2{margin:0;font-size:26px;letter-spacing:-.02em}#dset p{margin:0;color:var(--ink2,#999);font-size:14.5px}
+#dset fieldset{border:0;margin:0;padding:14px;border-radius:16px;background:var(--panel,#1c1c1e);display:flex;flex-direction:column;gap:8px}
+#dset legend{float:left;font-weight:600;padding:0;margin-bottom:4px}#dset legend+*{clear:both}
+#dset input{font:inherit;width:100%;padding:12px;border-radius:11px;border:1px solid var(--line,#333);background:var(--bg,#000);color:inherit}
+#dset a{color:var(--acc,#ff8a1f)}#dset ol{margin:0;padding-left:20px;color:var(--ink2,#999);font-size:13.5px}#dset ol li{margin:2px 0}
+#dset .go{font:inherit;font-weight:600;padding:14px;border:0;border-radius:14px;background:var(--acc,#ee6a10);color:#fff;cursor:pointer}
+#dset .sec{font:inherit;padding:11px;border-radius:12px;border:1px solid var(--line,#333);background:transparent;color:inherit;cursor:pointer}
+#dset .msg{min-height:1.4em;font-size:14px}#dset .msg.bad{color:#ff6b5e}#dset .msg.ok{color:#34c759}
+#dset .x{align-self:flex-end;background:none;border:0;color:inherit;font-size:15px;cursor:pointer;padding:6px}
+#dset details summary{cursor:pointer;font-weight:600}`;
+function setup(first) {
+  if (document.getElementById('dset')) return;
+  const st = document.createElement('style'); st.textContent = css; document.head.appendChild(st);
+  const el = document.createElement('div'); el.id = 'dset';
+  const v = k => (cfg[k] || '').replace(/"/g, '&quot;');
+  const origin = location.origin;
+  el.innerHTML = `<form autocomplete="off">
+  ${first ? '' : '<button type="button" class="x" data-x>Chiudi</button>'}
+  <h2>${first ? 'Benvenuto in Delta' : 'Connessioni'}</h2>
+  <p>Delta usa servizi gratuiti. Le chiavi restano solo su questo dispositivo.</p>
+  <fieldset><legend>1 · AI gratuita (Google Gemini)</legend>
+   <ol><li>Apri <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">aistudio.google.com/apikey</a> e accedi con Google</li><li>Tocca <b>Create API key</b> e copiala qui</li></ol>
+   <input name="gemini" placeholder="Chiave Gemini (inizia con AIza…)" value="${v('gemini')}" spellcheck="false"></fieldset>
+  <fieldset><legend>2 · Second brain (GitHub)</legend>
+   <input name="repo" placeholder="proprietario/second-brain" value="${repo().replace(/"/g, '&quot;')}" spellcheck="false">
+   <ol><li>Apri <a href="https://github.com/settings/personal-access-tokens/new" target="_blank" rel="noopener">github.com/settings/personal-access-tokens/new</a></li><li>Nome «Delta», scadenza 1 anno, <b>Only select repositories</b> → il tuo second brain</li><li><b>Permissions → Contents: Read and write</b>, poi Generate token</li></ol>
+   <input name="gh" placeholder="Token GitHub (github_pat_…)" value="${v('gh')}" spellcheck="false"></fieldset>
+  <details ${cfg.gclient ? 'open' : ''}><summary>3 · Gmail e Calendar (facoltativo)</summary><fieldset style="margin-top:8px">
+   <p>Serve un Client ID OAuth di Google Cloud (tipo «Applicazione web», origine JavaScript <b>${origin}</b>). L'accesso dura un'ora, poi si ricollega con un tocco.</p>
+   <input name="gclient" placeholder="Client ID (…apps.googleusercontent.com)" value="${v('gclient')}" spellcheck="false">
+   ${cfg.gclient ? `<button type="button" class="sec" data-g>${gTok() ? 'Google collegato ✓ (ricollega)' : 'Collega Google'}</button>` : ''}
+  </fieldset></details>
+  <div class="msg" role="status"></div>
+  <button class="go" type="submit">Prova e salva</button>
+  <p style="text-align:center;font-size:12.5px">Delta ${VERSION} · si aggiorna da sola</p>
+  </form>`;
+  document.body.appendChild(el);
+  const f = el.querySelector('form'), msg = (t, c = '') => { const m = el.querySelector('.msg'); m.textContent = t; m.className = 'msg ' + c; };
+  el.querySelector('[data-x]')?.addEventListener('click', () => el.remove());
+  el.querySelector('[data-g]')?.addEventListener('click', async e => { try { await googleLogin(); e.target.textContent = 'Google collegato ✓'; msg('Google collegato per un\'ora.', 'ok'); } catch (x) { msg(x.message, 'bad'); } });
+  f.addEventListener('submit', async e => {
+    e.preventDefault();
+    const d = Object.fromEntries(new FormData(f)); for (const k in d) d[k] = String(d[k]).trim();
+    if (!d.gemini) return msg('Manca la chiave di Gemini.', 'bad');
+    if (!/^[\w.-]+\/[\w.-]+$/.test(d.repo)) return msg('Scrivi il repository come proprietario/nome.', 'bad');
+    if (!d.gh) return msg('Manca il token di GitHub.', 'bad');
+    const old = {...cfg}; Object.assign(cfg, {gemini:d.gemini, gh:d.gh, gclient:d.gclient || ''});
+    try {
+      msg('Provo Gemini…'); MODELS = null; localStorage.removeItem('delta-models'); await gem('models?pageSize=5');
+      msg('Provo GitHub…'); const [o, r] = d.repo.split('/'); await gh(`/repos/${o}/${r}/contents/_Agente`);
+    } catch (x) { Object.assign(cfg, old); return msg(x.status === 404 ? 'Non trovo il repository o la cartella _Agente: controlla il nome e che il token includa quel repository.' : x.message, 'bad'); }
+    saveCfg(); localStorage.setItem('ares-repo', JSON.stringify(d.repo));
+    if (repo() !== d.repo) localStorage.removeItem('ares-brain');
+    msg('Tutto a posto, apro Delta…', 'ok'); setTimeout(() => location.reload(), 500);
+  });
+}
+window.deltaSetup = () => setup(false);
+window.deltaGoogle = googleLogin;
+
+/* ---------- l'interfaccia che l'app si aspetta ---------- */
+const svc = {sample:() => cfg.gemini ? sample : null, mcp:() => cfg.gh ? mcp : null, db:() => db, user:() => ({id:async () => 'local'}), tts:() => tts, dictation:() => dictation};
+if (ready()) window.claude = {use:async name => svc[name]?.() || null};
+else addEventListener('DOMContentLoaded', () => setup(true));
+
+/* ---------- aggiornamento automatico ---------- */
+if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost')) {
+  const had = !!navigator.serviceWorker.controller;
+  navigator.serviceWorker.register('./sw.js').then(reg => {
+    const check = () => reg.update().catch(() => {});
+    setInterval(check, 30 * 60 * 1000);
+    document.addEventListener('visibilitychange', () => { if (!document.hidden) check(); });
+  }).catch(() => {});
+  let reloading = false;
+  navigator.serviceWorker.addEventListener('controllerchange', () => {
+    if (!had || reloading) return;
+    /* nuova versione pronta: ricarico solo se non stai scrivendo o registrando */
+    const go = () => { reloading = true; sessionStorage.setItem('delta-updated', '1'); location.reload(); };
+    const busy = () => (document.getElementById('inp')?.value || '').trim() || !document.getElementById('rec')?.hidden || !document.getElementById('call')?.hidden;
+    if (!busy()) go(); else { const t = setInterval(() => { if (!busy()) { clearInterval(t); go(); } }, 3000); }
+  });
+}
+})();
