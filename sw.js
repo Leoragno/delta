@@ -1,6 +1,6 @@
 /* Delta: aggiornamento automatico.
    Prima prova sempre la rete (così prendi l'ultima versione), senza rete usa la copia salvata. */
-const V = 'delta-2026.12.15-1210';
+const V = 'delta-2026.12.15-1213';
 const CORE = ['./', './index.html', './shim.js', './manifest.webmanifest', './icon-192.png', './icon-512.png', './apple-touch-icon.png'];
 self.addEventListener('install', e => { e.waitUntil(caches.open(V).then(c => c.addAll(CORE)).then(() => self.skipWaiting())); });
 self.addEventListener('activate', e => {

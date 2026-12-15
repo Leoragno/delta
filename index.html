@@ -482,7 +482,16 @@ button:active:not(:disabled){scale:.97}
  #down{bottom:78px;right:12px}
 }
 @media(prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+/* altezza reale dello schermo (misurata in JS): la barra sotto non esce mai dallo schermo, neanche con la tastiera */
+#app{position:fixed;left:0;right:0;top:var(--vt,0px);height:var(--vh,100dvh)}
+@media (display-mode:standalone){#tabbar{padding-bottom:max(10px,env(safe-area-inset-bottom,0px))!important}#comp{padding-bottom:max(12px,env(safe-area-inset-bottom,0px))!important}}
 </style>
+<script>
+(() => { const fit = () => { const v = window.visualViewport, h = Math.round(v ? v.height : innerHeight), t = Math.round(v ? v.offsetTop : 0);
+  document.documentElement.style.setProperty('--vh', h + 'px'); document.documentElement.style.setProperty('--vt', t + 'px'); if (scrollY) scrollTo(0, 0); };
+  fit(); addEventListener('resize', fit); addEventListener('orientationchange', () => setTimeout(fit, 300)); visualViewport?.addEventListener('resize', fit); visualViewport?.addEventListener('scroll', fit);
+  addEventListener('pageshow', fit); document.addEventListener('visibilitychange', () => setTimeout(fit, 100)); })();
+</script>
 </head>
 <body>
 <div id="boot"><div class="box">
