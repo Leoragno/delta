@@ -7,7 +7,7 @@
    Le chiavi restano solo su questo dispositivo (localStorage). */
 (() => {
 'use strict';
-const VERSION = '2026.12.15-1208';
+const VERSION = '2026.12.15-1210';
 window.DELTA_VERSION = VERSION;
 const CFG = 'delta-cfg';
 const cfg = (() => { try { return JSON.parse(localStorage.getItem(CFG)) || {}; } catch { return {}; } })();
@@ -332,6 +332,19 @@ const dictation = SR ? (() => {
 })() : null;
 
 /* ---------- impostazioni: connessioni ---------- */
+(() => {
+  const m = location.hash.match(/^#collega=([A-Za-z0-9_-]+)$/);
+  if (!m) return;
+  try {
+    const bin = atob(m[1].replace(/-/g, '+').replace(/_/g, '/'));
+    const d = JSON.parse(new TextDecoder().decode(Uint8Array.from(bin, c => c.charCodeAt(0))));
+    if (d.gemini && d.gh && /^[\w.-]+\/[\w.-]+$/.test(d.repo || '')) {
+      Object.assign(cfg, {gemini:d.gemini, gh:d.gh, gclient:d.gclient || ''}); saveCfg();
+      localStorage.setItem('ares-repo', JSON.stringify(d.repo)); localStorage.removeItem('ares-brain');
+    }
+  } catch {}
+  history.replaceState(null, '', location.pathname + location.search);
+})();
 const ready = () => !!(cfg.gemini && cfg.gh && repo());
 const css = `#dset{position:fixed;inset:0;z-index:999;display:grid;place-items:center;background:var(--bg,#000);color:var(--ink,#fff);overflow:auto;padding:max(20px,env(safe-area-inset-top)) 16px max(20px,env(safe-area-inset-bottom));font:16px/1.4 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif}
 #dset form{width:min(480px,100%);display:flex;flex-direction:column;gap:14px}
@@ -360,7 +373,7 @@ function setup(first) {
    <input name="gemini" placeholder="Chiave Gemini (inizia con AIza…)" value="${v('gemini')}" spellcheck="false"></fieldset>
   <fieldset><legend>2 · Second brain (GitHub)</legend>
    <input name="repo" placeholder="proprietario/second-brain" value="${repo().replace(/"/g, '&quot;')}" spellcheck="false">
-   <p><b>Dal telefono (facile):</b> apri <a href="https://github.com/settings/tokens/new?scopes=repo&description=Delta" target="_blank" rel="noopener">questo link</a>: è già tutto compilato. Scegli la scadenza (1 anno), scorri in fondo, tocca <b>Generate token</b> e copia il codice che inizia con <b>ghp_</b>.</p>
+   <p><b>Dal telefono (facile):</b> apri <a href="https://github.com/settings/tokens/new?scopes=repo&description=Delta" target="_blank" rel="noopener">questo link</a>: è già tutto compilato. In <b>Expiration</b> scegli <b>No expiration</b> (così non scade mai), scorri in fondo, tocca <b>Generate token</b> e copia il codice che inizia con <b>ghp_</b>.</p>
    <details><summary style="font-weight:400;font-size:13.5px">Metodo più restrittivo (dal PC)</summary><ol><li>Apri <a href="https://github.com/settings/personal-access-tokens/new" target="_blank" rel="noopener">github.com/settings/personal-access-tokens/new</a></li><li>Nome «Delta», scadenza 1 anno, <b>Only select repositories</b> → il tuo second brain</li><li><b>Permissions → Contents: Read and write</b>, poi Generate token</li></ol></details>
    <input name="gh" placeholder="Token GitHub (ghp_… o github_pat_…)" value="${v('gh')}" spellcheck="false"></fieldset>
   <details ${cfg.gclient ? 'open' : ''}><summary>3 · Gmail e Calendar (facoltativo)</summary><fieldset style="margin-top:8px">
@@ -368,6 +381,7 @@ function setup(first) {
    <input name="gclient" placeholder="Client ID (…apps.googleusercontent.com)" value="${v('gclient')}" spellcheck="false">
    ${cfg.gclient ? `<button type="button" class="sec" data-g>${gTok() ? 'Google collegato ✓ (ricollega)' : 'Collega Google'}</button>` : ''}
   </fieldset></details>
+  ${first || !cfg.gh ? '' : '<fieldset><legend>Collega un altro dispositivo</legend><p>Crea un link che collega il PC (o un altro telefono) senza riscrivere niente. Contiene le tue chiavi: mandalo solo a te stesso e non condividerlo.</p><button type="button" class="sec" data-share>Crea il link di collegamento</button></fieldset>'}
   <div class="msg" role="status"></div>
   <button class="go" type="submit">Prova e salva</button>
   <p style="text-align:center;font-size:12.5px">Delta ${VERSION} · si aggiorna da sola</p>
@@ -375,6 +389,11 @@ function setup(first) {
   document.body.appendChild(el);
   const f = el.querySelector('form'), msg = (t, c = '') => { const m = el.querySelector('.msg'); m.textContent = t; m.className = 'msg ' + c; };
   el.querySelector('[data-x]')?.addEventListener('click', () => el.remove());
+  el.querySelector('[data-share]')?.addEventListener('click', async () => {
+    const link = location.origin + location.pathname + '#collega=' + b64url(JSON.stringify({gemini:cfg.gemini, gh:cfg.gh, repo:repo(), gclient:cfg.gclient || ''}));
+    try { if (navigator.share) { await navigator.share({title:'Collega Delta', url:link}); return msg('Aprilo sull\'altro dispositivo: si collega da solo.', 'ok'); } } catch (x) { if (x?.name === 'AbortError') return; }
+    try { await navigator.clipboard.writeText(link); msg('Link copiato: aprilo sull\'altro dispositivo e si collega da solo.', 'ok'); } catch { prompt('Copia questo link e aprilo sull\'altro dispositivo:', link); }
+  });
   el.querySelector('[data-g]')?.addEventListener('click', async e => { try { await googleLogin(); e.target.textContent = 'Google collegato ✓'; msg('Google collegato per un\'ora.', 'ok'); } catch (x) { msg(x.message, 'bad'); } });
   f.addEventListener('submit', async e => {
     e.preventDefault();
