@@ -7,7 +7,7 @@
    Le chiavi restano solo su questo dispositivo (localStorage). */
 (() => {
 'use strict';
-const VERSION = '2026.12.14-2250';
+const VERSION = '2026.12.15-1208';
 window.DELTA_VERSION = VERSION;
 const CFG = 'delta-cfg';
 const cfg = (() => { try { return JSON.parse(localStorage.getItem(CFG)) || {}; } catch { return {}; } })();
@@ -360,8 +360,9 @@ function setup(first) {
    <input name="gemini" placeholder="Chiave Gemini (inizia con AIza…)" value="${v('gemini')}" spellcheck="false"></fieldset>
   <fieldset><legend>2 · Second brain (GitHub)</legend>
    <input name="repo" placeholder="proprietario/second-brain" value="${repo().replace(/"/g, '&quot;')}" spellcheck="false">
-   <ol><li>Apri <a href="https://github.com/settings/personal-access-tokens/new" target="_blank" rel="noopener">github.com/settings/personal-access-tokens/new</a></li><li>Nome «Delta», scadenza 1 anno, <b>Only select repositories</b> → il tuo second brain</li><li><b>Permissions → Contents: Read and write</b>, poi Generate token</li></ol>
-   <input name="gh" placeholder="Token GitHub (github_pat_…)" value="${v('gh')}" spellcheck="false"></fieldset>
+   <p><b>Dal telefono (facile):</b> apri <a href="https://github.com/settings/tokens/new?scopes=repo&description=Delta" target="_blank" rel="noopener">questo link</a>: è già tutto compilato. Scegli la scadenza (1 anno), scorri in fondo, tocca <b>Generate token</b> e copia il codice che inizia con <b>ghp_</b>.</p>
+   <details><summary style="font-weight:400;font-size:13.5px">Metodo più restrittivo (dal PC)</summary><ol><li>Apri <a href="https://github.com/settings/personal-access-tokens/new" target="_blank" rel="noopener">github.com/settings/personal-access-tokens/new</a></li><li>Nome «Delta», scadenza 1 anno, <b>Only select repositories</b> → il tuo second brain</li><li><b>Permissions → Contents: Read and write</b>, poi Generate token</li></ol></details>
+   <input name="gh" placeholder="Token GitHub (ghp_… o github_pat_…)" value="${v('gh')}" spellcheck="false"></fieldset>
   <details ${cfg.gclient ? 'open' : ''}><summary>3 · Gmail e Calendar (facoltativo)</summary><fieldset style="margin-top:8px">
    <p>Serve un Client ID OAuth di Google Cloud (tipo «Applicazione web», origine JavaScript <b>${origin}</b>). L'accesso dura un'ora, poi si ricollega con un tocco.</p>
    <input name="gclient" placeholder="Client ID (…apps.googleusercontent.com)" value="${v('gclient')}" spellcheck="false">
@@ -388,7 +389,7 @@ function setup(first) {
       msg('Provo Gemini…'); MODELS = null; localStorage.removeItem('delta-models'); await gem('models?pageSize=5');
       msg('Provo GitHub…'); const [o, r] = d.repo.split('/');
       let me;
-      try { me = await gh('/user'); } catch (x) { throw x.status === 401 ? err('Il token di GitHub non è valido: ricopialo per intero (inizia con github_pat_).') : x; }
+      try { me = await gh('/user'); } catch (x) { throw x.status === 401 ? err('Il token di GitHub non è valido: ricopialo per intero (inizia con ghp_ o github_pat_).') : x; }
       try { await gh(`/repos/${o}/${r}`); }
       catch (x) { if (x.status !== 404) throw x; throw err(`Il token (account ${me.login}) non vede il repository ${o}/${r}. Controlla il nome; poi su GitHub apri il token → Edit → Repository access: scegli «Only select repositories» e seleziona ${r} (con «Public repositories» i repository privati non si vedono).`); }
       try { await gh(`/repos/${o}/${r}/contents/_Agente`); }
