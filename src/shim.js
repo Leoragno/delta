@@ -51,9 +51,10 @@ async function gem(path, body, signal) {
   const j = await r.json().catch(() => ({}));
   if (!r.ok) {
     const m = j?.error?.message || '';
-    if (r.status === 429) throw err('limite gratuito di Gemini raggiunto per ora', 'rate_limited', {status:429});
-    if (r.status === 400 && /API key/i.test(m) || r.status === 403) throw err('la chiave di Gemini non è valida: controllala in Impostazioni → Connessioni', 'bad_key', {status:r.status});
-    throw err(`Gemini ha risposto con un errore (${r.status}${m ? ': ' + m.slice(0, 160) : ''})`, 'http', {status:r.status});
+    const wait = parseFloat((j?.error?.details || []).find(d => d.retryDelay)?.retryDelay) || 0;
+    if (r.status === 429) throw err('limite gratuito di Gemini raggiunto per ora' + (/limit: 0/.test(m) ? ' (questo modello non è gratuito)' : ''), 'rate_limited', {status:429, wait, raw:m});
+    if (/API key|API_KEY/i.test(m) && (r.status === 400 || r.status === 403)) throw err('la chiave di Gemini non è valida: controllala in Impostazioni → Connessioni', 'bad_key', {status:r.status, raw:m});
+    throw err(`Gemini ha risposto con un errore (${r.status}${m ? ': ' + m.slice(0, 200) : ''})`, 'http', {status:r.status, raw:m});
   }
   return j;
 }
@@ -87,17 +88,25 @@ const shrinkRes = v => { const s = typeof v === 'string' ? v : JSON.stringify(v 
 async function gen(model, contents, extra, signal) {
   return gem(`models/${model}:generateContent`, {contents, ...extra}, signal);
 }
+const GOOD = {}, SLEEP = ms => new Promise(ok => setTimeout(ok, ms));
 async function call(tier, contents, extra, signal) {
-  const m = await models();
-  const first = tier === 'quick' ? m.lite : m.flash;
-  try { return await gen(first, contents, extra, signal); }
-  catch (e) {
-    /* modello occupato o limite raggiunto: riprovo con l'altro modello gratuito */
-    if (signal?.aborted || !(e.status === 429 || e.status === 503 || e.status === 500 || e.status === 404)) throw e;
-    const alt = first === m.lite ? m.flash : m.lite;
-    if (alt === first) throw e;
-    return gen(alt, contents, extra, signal);
+  /* prova i modelli gratuiti uno dopo l'altro: se uno è occupato, finito o non esiste, passa al successivo */
+  const m = await models(), q = tier === 'quick';
+  const chain = [...new Set([GOOD[q], ...(q ? [m.lite, m.flash] : [m.flash, m.lite]), 'gemini-2.5-flash', 'gemini-2.5-flash-lite', 'gemini-2.0-flash'].filter(Boolean))];
+  let last, wait = 0;
+  for (let round = 0; round < 2; round++) {
+    for (const model of chain) {
+      try { const j = await gen(model, contents, extra, signal); GOOD[q] = model; window.DELTA_MODEL = model; return j; }
+      catch (e) {
+        if (signal?.aborted || e.code === 'bad_key' || e.code === 'offline') throw e;
+        if (!(e.status === 429 || e.status >= 500 || e.status === 404 || (e.status === 400 && /model|not supported|not found/i.test(e.raw || '')))) throw e;
+        last = e; if (e.wait) wait = Math.max(wait, e.wait); if (GOOD[q] === model) delete GOOD[q];
+      }
+    }
+    /* tutti occupati: aspetto quanto chiede Google (max 20 s) e riprovo una volta */
+    if (round === 0 && last?.status === 429) await SLEEP(Math.min(Math.max(wait, 4), 20) * 1000); else break;
   }
+  throw last;
 }
 const textOf = c => (c?.content?.parts || []).filter(p => p.text && !p.thought).map(p => p.text).join('');
 function blocked(j) {
@@ -117,7 +126,12 @@ async function sample(prompt, opts = {}) {
     return d;
   })}];
   for (let step = 0; step < 10; step++) {
-    const j = await call(opts.modelTier, contents, extra, opts.signal);
+    let j;
+    try { j = await call(opts.modelTier, contents, extra, opts.signal); }
+    catch (e) {
+      if (step === 0 && extra.tools && e.status === 400) { console.warn('Gemini rifiuta gli strumenti:', e.raw); delete extra.tools; j = await call(opts.modelTier, contents, extra, opts.signal); }
+      else throw e;
+    }
     const cand = j?.candidates?.[0];
     if (!cand?.content?.parts) throw blocked(j);
     const calls = cand.content.parts.filter(p => p.functionCall);
@@ -133,7 +147,8 @@ async function sample(prompt, opts = {}) {
     }
     contents.push({role:'user', parts:out});
   }
-  const last = await call(opts.modelTier, [...contents, {role:'user', parts:[{text:'Basta strumenti: rispondi ora con quello che hai.'}]}], {generationConfig:extra.generationConfig}, opts.signal);
+  const last = await call(opts.modelTier, [...contents, {role:'user', parts:[{text:'Basta strumenti: rispondi ora con quello che hai, senza chiamarne altri.'}]}], extra, opts.signal);
+  if (!textOf(last?.candidates?.[0]).trim()) return {text:'Ho fatto troppe ricerche senza arrivare a una risposta: riformula la domanda in modo più preciso.'};
   return {text:textOf(last?.candidates?.[0])};
 }
 sample.json = async (prompt, opts = {}) => {
@@ -381,6 +396,7 @@ function setup(first) {
    <input name="gclient" placeholder="Client ID (…apps.googleusercontent.com)" value="${v('gclient')}" spellcheck="false">
    ${cfg.gclient ? `<button type="button" class="sec" data-g>${gTok() ? 'Google collegato ✓ (ricollega)' : 'Collega Google'}</button>` : ''}
   </fieldset></details>
+  ${first || !cfg.gemini ? '' : '<fieldset><legend>Controllo dell\'AI</legend><p>Se gli agenti vanno in errore, tocca qui: provo Gemini e ti dico cosa non va.</p><button type="button" class="sec" data-test>Prova l\'AI</button></fieldset>'}
   ${first || !cfg.gh ? '' : '<fieldset><legend>Collega un altro dispositivo</legend><p>Crea un link che collega il PC (o un altro telefono) senza riscrivere niente. Contiene le tue chiavi: mandalo solo a te stesso e non condividerlo.</p><button type="button" class="sec" data-share>Crea il link di collegamento</button></fieldset>'}
   <div class="msg" role="status"></div>
   <button class="go" type="submit">Prova e salva</button>
@@ -389,6 +405,19 @@ function setup(first) {
   document.body.appendChild(el);
   const f = el.querySelector('form'), msg = (t, c = '') => { const m = el.querySelector('.msg'); m.textContent = t; m.className = 'msg ' + c; };
   el.querySelector('[data-x]')?.addEventListener('click', () => el.remove());
+  el.querySelector('[data-test]')?.addEventListener('click', async e => {
+    const b = e.target; b.disabled = true; const out = [];
+    try {
+      msg('Provo una risposta semplice…'); MODELS = null; localStorage.removeItem('delta-models');
+      const r1 = await sample('Rispondi solo con la parola: ok', {modelTier:'default'}); out.push(`Risposta: ✓ (${window.DELTA_MODEL})`);
+      msg('Provo gli strumenti…');
+      let used = false;
+      const r2 = await sample('Usa lo strumento ora e poi rispondi con una parola.', {tools:[{name:'ora_attuale', description:'Restituisce l\'ora attuale', inputSchema:{type:'object', properties:{fuso:{type:'string', description:'Fuso orario'}}}, execute:async () => { used = true; return new Date().toISOString(); }}]});
+      out.push(used ? 'Strumenti: ✓' : 'Strumenti: il modello non li ha usati (' + (r2.text || '').slice(0, 40) + ')');
+      msg(out.join(' · ') + '. L\'AI funziona.', 'ok');
+    } catch (x) { out.push('Errore: ' + (x.message || x) + (x.raw && !String(x.message).includes(x.raw.slice(0, 40)) ? ' — ' + x.raw.slice(0, 200) : '')); msg(out.join(' · '), 'bad'); }
+    finally { b.disabled = false; }
+  });
   el.querySelector('[data-share]')?.addEventListener('click', async () => {
     const link = location.origin + location.pathname + '#collega=' + b64url(JSON.stringify({gemini:cfg.gemini, gh:cfg.gh, repo:repo(), gclient:cfg.gclient || ''}));
     try { if (navigator.share) { await navigator.share({title:'Collega Delta', url:link}); return msg('Aprilo sull\'altro dispositivo: si collega da solo.', 'ok'); } } catch (x) { if (x?.name === 'AbortError') return; }
