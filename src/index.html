@@ -556,6 +556,7 @@ button:active:not(:disabled){scale:.97}
 <script>
 {
 /* Ares non ha niente di preimpostato: legge tutto dal second brain (vault Obsidian su GitHub). */
+const F_SCUOLA = '20-Progetti/scuola.md', F_SCADENZE = '20-Progetti/scadenze.md';
 const DIR_AGENTI = '_Agente/agenti', F_REGOLE = '_Agente/regole.md', F_MEMORIA = '_Agente/memoria.md', F_LEZIONI = '_Agente/lezioni.md';
 const PROTETTI = [F_REGOLE, DIR_AGENTI + '/'];
 const CAPN = {email:'Legge Gmail',agenda:'Legge Google Calendar',bozza:'Crea bozze in Gmail',vault:'Legge il second brain',vault_scrivi:'Scrive nel second brain',agenti:'Scrive agli altri agenti'};
@@ -734,21 +735,25 @@ function front(text) {
   return {meta, body:m[2].trim()};
 }
 
+const is404 = e => /404|not found|non trovato|no such file/i.test(String(e?.message || e));
+const headTail = (t, n) => !t || t.length <= n * 2 ? (t || '') : t.slice(0, n) + '\n[…]\n' + t.slice(-n);
 async function loadBrain(progress) {
   const files = (await vList(DIR_AGENTI)).filter(f => f.tipo === 'file' && f.nome.endsWith('.md') && f.nome.toLowerCase() !== 'readme.md');
   const oggi = new Date(), ieri = new Date(); ieri.setDate(oggi.getDate() - 1);
-  const todo = [F_REGOLE, F_MEMORIA, F_LEZIONI, `30-Diario/${ymd(oggi)}.md`, `30-Diario/${ymd(ieri)}.md`, ...files.map(f => f.percorso)];
+  const todo = [F_REGOLE, F_MEMORIA, F_LEZIONI, `30-Diario/${ymd(oggi)}.md`, `30-Diario/${ymd(ieri)}.md`, F_SCUOLA, F_SCADENZE, ...files.map(f => f.percorso)];
+  const vitali = new Set([F_REGOLE, F_MEMORIA, F_LEZIONI]);
   let done = 0;
-  const texts = await Promise.all(todo.map(p => vRead(p).catch(() => '').then(t => { progress(++done / todo.length); return t; })));
+  /* per regole, memoria e lezioni il vuoto è accettato solo se il file non esiste: un errore passeggero ferma la lettura e boot tiene la copia di prima */
+  const texts = await Promise.all(todo.map(p => vRead(p).catch(e => { if (vitali.has(p) && !is404(e)) throw e; return ''; }).then(t => { progress(++done / todo.length); return t; })));
   const agents = [];
   files.forEach((f, i) => {
-    const {meta, body} = front(texts[i+5]);
+    const {meta, body} = front(texts[i+7]);
     const id = f.nome.replace(/\.md$/,'').replace(/[^A-Za-z0-9_-]/g,'');
     agents.push({id, file:f.percorso, name:meta.nome || id, num:meta.numero || '', col:okCol(meta.colore), voice:meta.voce, icon:meta.icona, tag:meta.etichetta, title:meta.titolo, badge:meta.verificato === true,
       group:meta.gruppo === true, caps:Array.isArray(meta.strumenti) ? meta.strumenti.filter(x => CAPN[x]) : [],
       ask:Array.isArray(meta.esempi) ? meta.esempi : [], role:body.replace(/^#.*\n+/,'').trim()});
   });
-  return {regole:texts[0], memoria:texts[1], lezioni:texts[2], diario:texts[3] ? {data:ymd(oggi), testo:texts[3]} : texts[4] ? {data:ymd(ieri), testo:texts[4]} : null, agents, at:Date.now()};
+  return {regole:texts[0], memoria:texts[1], lezioni:texts[2], diario:texts[3] ? {data:ymd(oggi), testo:texts[3]} : texts[4] ? {data:ymd(ieri), testo:texts[4]} : null, scuola:texts[5], scadenze:texts[6], agents, at:Date.now(), day:ymd(oggi)};
 }
 function applyBrain(b) {
   brain = b;
@@ -801,7 +806,7 @@ const TOOLS = {
     {name:'vault_aggiungi', description:"Aggiunge del testo in fondo a una nota .md (la crea se non esiste). Comodo per memoria, diario e liste.",
      inputSchema:{type:'object',properties:{percorso:{type:'string'},testo:{type:'string'}},required:['percorso','testo']},
      async execute(i) {
-       let old = ''; try { old = await vRead(i.percorso); } catch {}
+       let old = ''; try { old = await vRead(i.percorso); } catch (e) { if (!is404(e)) throw new Error('non riesco a leggere ' + i.percorso + ' (' + (e?.message || 'errore') + '): non scrivo niente per non cancellare il contenuto, riprova tra poco'); }
        const t = (old ? old.replace(/\s*$/,'') + '\n' : '') + i.testo.trim() + '\n';
        await vWrite(i.percorso, t, `ares: aggiunta a ${cleanPath(i.percorso)}`);
        if (cleanPath(i.percorso) === F_MEMORIA) brain.memoria = t;
@@ -852,7 +857,7 @@ ${brain.regole || '(file mancante)'}
 === Memoria (${F_MEMORIA}) ===
 ${brain.memoria || '(file mancante)'}
 
-${brain.diario ? `=== Diario del ${brain.diario.data} (30-Diario/${brain.diario.data}.md): brief, agenda e compiti già raccolti ===\n${brain.diario.testo.slice(-5000)}\n\n` : ''}=== Lezioni imparate dai feedback di Leonardo (${F_LEZIONI}) — seguile sempre ===
+${brain.diario ? `=== Diario del ${brain.diario.data} (30-Diario/${brain.diario.data}.md): brief, agenda e compiti già raccolti ===\n${headTail(brain.diario.testo, 2500)}\n\n` : ''}${brain.scuola ? `=== Scuola (${F_SCUOLA}): orario, verifiche, compiti — priorità n. 1 ===\n${headTail(brain.scuola, 1500)}\n\n` : ''}${brain.scadenze ? `=== Scadenze (${F_SCADENZE}) ===\n${brain.scadenze.slice(0, 2500)}\n\n` : ''}=== Lezioni imparate dai feedback di Leonardo (${F_LEZIONI}) — seguile sempre ===
 ${(brain.lezioni || '(ancora nessuna)').slice(-6000)}
 
 === La squadra ===
@@ -1387,7 +1392,7 @@ async function learn(m) {
     const v = await sample.json(`Leonardo ha messo 👎 all'ultimo messaggio di ${a.name}, un agente AI che lavora per lui. Conversazione:\n${ctx}\n\nLezioni già scritte:\n${(brain.lezioni || '').slice(-3000)}\n\nCapisci il probabile motivo e scrivi UNA regola breve, concreta e generale (max 25 parole) che eviti l'errore in futuro, in italiano, rivolta agli agenti ("Quando…, fai…"). Se è già tra le lezioni scritte rispondi con regola vuota. Solo JSON: {"regola":"..."}`, {cache:false, modelTier:'quick'});
     const rule = String(v?.regola || '').replace(/\s+/g,' ').trim().slice(0, 300);
     if (!rule) return toast('Lo avevo già imparato');
-    let old = ''; try { old = await vRead(F_LEZIONI); } catch {}
+    let old = ''; try { old = await vRead(F_LEZIONI); } catch (e) { if (!is404(e)) return toast('Non riesco a leggere le lezioni ora: riprova il 👎 tra poco'); }
     const base = old.trim() ? old.replace(/\s*$/,'') : '# Lezioni di Ares\n\nRegole imparate dai 👎 di Leonardo. Tutti gli agenti le leggono. Cancella quelle sbagliate.\n';
     const t = `${base}\n- ${rule} _(${ymd(new Date())}, da ${a.name})_\n`;
     await vWrite(F_LEZIONI, t, 'ares: nuova lezione dal feedback');
@@ -1473,7 +1478,7 @@ $('#ibody').addEventListener('click', async e => {
     const c = byId[cur], list = msgs.filter(m => m.chat === cur && m.role !== 'relay');
     if (!list.length) return toast('La chat è vuota');
     const now = new Date(), path = `00-Inbox/chat/${ymd(now)}-${pad(now.getHours())}${pad(now.getMinutes())}-${c.id}.md`;
-    const md = `# Chat con ${c.name} — ${ymd(new Date())}\n\n` + list.map(m => `**${m.role === 'user' ? 'Leonardo' : byId[m.from]?.name || m.from}** (${dayLabel(m.ts)} ${hm(m.ts)})${m.star ? ' ⭐' : ''}\n${m.voice ? '(vocale) ' : ''}${m.text || '(foto)'}\n`).join('\n');
+    const md = `# Chat con ${c.name} — ${ymd(new Date())}\n\n` + list.map(m => `**${m.role === 'user' ? 'Leonardo' : byId[m.from]?.name || m.from}** (${dayLabel(m.ts)} ${hm(m.ts)})${m.star ? ' ⭐' : ''}\n${m.reply ? `> ${m.reply.name}: ${plain(m.reply.text || '').slice(0, 200)}\n` : ''}${m.fwd ? `> Inoltrato da ${m.fwd.name}: ${plain(m.fwd.text || '').slice(0, 300)}\n` : ''}${[m.img ? '(foto)' : '', m.voice ? (m.text ? '(vocale)' : '(vocale senza trascrizione)') : ''].filter(Boolean).join(' ')}${m.img || m.voice ? ' ' : ''}${m.text || ''}\n`).join('\n');
     a.lastChild.textContent = 'Salvo…';
     try { await vWrite(path, md, `ares: salva la chat con ${c.name}`); toast(`Salvata in ${path}`); }
     catch (err) { toast('Non riesco a salvare: ' + (err?.message || 'errore')); }
@@ -1722,6 +1727,11 @@ addEventListener('keydown', e => {
   if ((e.metaKey || e.ctrlKey) && k === 'f' && cur && $('#app').classList.contains('chat')) { e.preventDefault(); openFind(); }
   if ((e.metaKey || e.ctrlKey) && k === 'k') { e.preventDefault(); if (view === 'settings') setView('chats'); if (narrow()) $('#app').classList.remove('chat'); $('#q').focus(); }
 });
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden || !brain || !mcp || refreshing) return;
+  if (brain.day !== ymd(new Date()) || Date.now() - brain.at > 2 * 3600e3) { refreshing = true; boot(true).finally(() => { refreshing = false; }); }
+});
+let refreshing = false;
 document.addEventListener('visibilitychange', () => { if (!document.hidden && cur && $('#app').classList.contains('chat')) { seen[cur] = Date.now(); store.set('ares-seen', seen); renderSide(); } });
 $('#repoForm').addEventListener('submit', e => {
   e.preventDefault();
