@@ -974,7 +974,8 @@ async function agentReply(a, chatId, images) {
       const part = (e?.text || streamTxt[chatId] || '').trim();
       if (part) await addMsg({chat:chatId, role:'agent', from:a.id, text:part + ' …', cut:true});
     } else {
-      const why = e?.code === 'rate_limited' ? 'Ho raggiunto il limite gratuito di Gemini per ora: aspetta un minuto e riprova (se succede spesso, scegli Risposte «Veloci»).'
+      const why = e?.code === 'rate_limited' ? (/oggi|non è gratuito/.test(e.message || '') ? 'Non riesco a rispondere: ' + e.message + '. In Impostazioni → Connessioni → «Prova l\'AI» vedi i dettagli.' : 'Ho raggiunto il limite gratuito di Gemini per questo minuto: aspetta un minuto e riprova (se succede spesso, scegli Risposte «Veloci»).')
+        : e?.code === 'timeout' ? 'Gemini non risponde (tempo scaduto su tutti i modelli): riprova tra poco. In Impostazioni → Connessioni → «Prova l\'AI» vedi i dettagli.'
         : e?.code === 'bad_key' ? 'La chiave di Gemini non funziona: controllala in Impostazioni → Connessioni.'
         : 'Non sono riuscito a rispondere: ' + (e?.message || 'errore sconosciuto') + '.';
       await addMsg({chat:chatId, role:'err', from:a.id, text:why});

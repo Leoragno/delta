@@ -42,17 +42,38 @@ async function toWav(blob) {
 
 /* ---------- AI: Google Gemini ---------- */
 const GEM = 'https://generativelanguage.googleapis.com/v1beta';
+/* registro degli ultimi errori di Gemini (si vede in «Prova l'AI») */
+function logErr(path, what) {
+  try {
+    const l = JSON.parse(localStorage.getItem('delta-log') || '[]');
+    l.unshift({t:Date.now(), m:(path.match(/models\/([^:?]+)/) || [])[1] || path.split('?')[0], e:what});
+    localStorage.setItem('delta-log', JSON.stringify(l.slice(0, 15)));
+  } catch {}
+}
+function lastErrs(n = 5) {
+  try { return JSON.parse(localStorage.getItem('delta-log') || '[]').slice(0, n).map(x => `${new Date(x.t).toLocaleString('it-IT', {day:'2-digit', month:'2-digit', hour:'2-digit', minute:'2-digit'})} ${x.m}: ${x.e}`); } catch { return []; }
+}
 async function gem(path, body, signal) {
-  let r;
+  let r, j;
+  /* ogni richiesta ha un tempo massimo: se Gemini non risponde, si passa al modello dopo invece di restare appesi */
+  const tc = new AbortController(), onAb = () => tc.abort(); signal?.addEventListener('abort', onAb);
+  const timer = setTimeout(() => tc.abort(), body ? 75000 : 20000);
   try {
     r = await fetch(`${GEM}/${path}${path.includes('?') ? '&' : '?'}key=${encodeURIComponent(cfg.gemini || '')}`,
-      {method:body ? 'POST' : 'GET', headers:body ? {'Content-Type':'application/json'} : {}, body:body ? JSON.stringify(body) : undefined, signal});
-  } catch (e) { if (signal?.aborted) throw e; throw err('non riesco a raggiungere Gemini: controlla la connessione', 'offline'); }
-  const j = await r.json().catch(() => ({}));
+      {method:body ? 'POST' : 'GET', headers:body ? {'Content-Type':'application/json'} : {}, body:body ? JSON.stringify(body) : undefined, signal:tc.signal});
+    j = await r.json().catch(() => ({}));
+  } catch (e) {
+    if (signal?.aborted) throw e;
+    if (tc.signal.aborted) { logErr(path, 'tempo scaduto'); throw err(`Gemini non ha risposto entro ${body ? 75 : 20} secondi`, 'timeout', {status:504}); }
+    logErr(path, 'rete: ' + (e?.message || e)); throw err('non riesco a raggiungere Gemini: controlla la connessione', 'offline');
+  } finally { clearTimeout(timer); signal?.removeEventListener('abort', onAb); }
   if (!r.ok) {
     const m = j?.error?.message || '';
-    const wait = parseFloat((j?.error?.details || []).find(d => d.retryDelay)?.retryDelay) || 0;
-    if (r.status === 429) throw err('limite gratuito di Gemini raggiunto per ora' + (/limit: 0/.test(m) ? ' (questo modello non è gratuito)' : ''), 'rate_limited', {status:429, wait, raw:m});
+    logErr(path, r.status + ' ' + m.slice(0, 160));
+    const det = j?.error?.details || [];
+    const wait = parseFloat(det.find(d => d.retryDelay)?.retryDelay) || 0;
+    const daily = det.some(d => (d.violations || []).some(v => /PerDay/i.test(v.quotaId || ''))) || /per day|PerDay/i.test(m);
+    if (r.status === 429) throw err(/limit: 0/.test(m) ? 'questo modello di Gemini non è gratuito con la tua chiave' : daily ? 'limite gratuito di Gemini finito per oggi' : 'limite gratuito di Gemini raggiunto per questo minuto', 'rate_limited', {status:429, wait, daily, raw:m});
     if (/API key|API_KEY/i.test(m) && (r.status === 400 || r.status === 403)) throw err('la chiave di Gemini non è valida: controllala in Impostazioni → Connessioni', 'bad_key', {status:r.status, raw:m});
     throw err(`Gemini ha risposto con un errore (${r.status}${m ? ': ' + m.slice(0, 200) : ''})`, 'http', {status:r.status, raw:m});
   }
@@ -93,19 +114,20 @@ async function call(tier, contents, extra, signal) {
   /* prova i modelli gratuiti uno dopo l'altro: se uno è occupato, finito o non esiste, passa al successivo */
   const m = await models(), q = tier === 'quick';
   const chain = [...new Set([GOOD[q], ...(q ? [m.lite, m.flash] : [m.flash, m.lite]), 'gemini-2.5-flash', 'gemini-2.5-flash-lite', 'gemini-2.0-flash'].filter(Boolean))];
-  let last, wait = 0;
+  let last, wait = 0, daily = true;
   for (let round = 0; round < 2; round++) {
     for (const model of chain) {
       try { const j = await gen(model, contents, extra, signal); GOOD[q] = model; window.DELTA_MODEL = model; return j; }
       catch (e) {
         if (signal?.aborted || e.code === 'bad_key' || e.code === 'offline') throw e;
         if (!(e.status === 429 || e.status >= 500 || e.status === 404 || (e.status === 400 && /model|not supported|not found/i.test(e.raw || '')))) throw e;
-        last = e; if (e.wait) wait = Math.max(wait, e.wait); if (GOOD[q] === model) delete GOOD[q];
+        last = e; if (e.wait) wait = Math.max(wait, e.wait); if (e.status === 429) { if (!e.daily) daily = false; } else daily = false; if (GOOD[q] === model) delete GOOD[q];
       }
     }
     /* tutti occupati: aspetto quanto chiede Google (max 20 s) e riprovo una volta */
-    if (round === 0 && last?.status === 429) await SLEEP(Math.min(Math.max(wait, 4), 20) * 1000); else break;
+    if (round === 0 && last?.status === 429 && !last.daily) await SLEEP(Math.min(Math.max(wait, 4), 20) * 1000); else break;
   }
+  if (last && last.status === 429 && daily) last.message = 'limite gratuito di Gemini finito per oggi su tutti i modelli: riparte domani (alle 9 circa, ora italiana)';
   throw last;
 }
 const textOf = c => (c?.content?.parts || []).filter(p => p.text && !p.thought).map(p => p.text).join('');
@@ -373,7 +395,7 @@ const css = `#dset{position:fixed;inset:0;z-index:999;display:grid;place-items:c
 #dset a{color:var(--acc,#ff8a1f)}#dset ol{margin:0;padding-left:20px;color:var(--ink2,#999);font-size:13.5px}#dset ol li{margin:2px 0}
 #dset .go{font:inherit;font-weight:600;padding:14px;border:0;border-radius:14px;background:var(--acc-ink,#b9530c);color:#fff;cursor:pointer}
 #dset .sec{font:inherit;padding:11px;border-radius:12px;border:1px solid var(--line,#333);background:transparent;color:inherit;cursor:pointer}
-#dset .msg{min-height:1.4em;font-size:14px}#dset .msg.bad{color:#ff6b5e}#dset .msg.ok{color:#34c759}
+#dset .msg{min-height:1.4em;font-size:14px;white-space:pre-line;overflow-wrap:anywhere}#dset .msg.bad{color:#ff6b5e}#dset .msg.ok{color:#34c759}
 #dset .x{align-self:flex-end;background:none;border:0;color:inherit;font-size:15px;cursor:pointer;padding:6px}
 #dset details summary{cursor:pointer;font-weight:600}`;
 function setup(first) {
@@ -417,8 +439,8 @@ function setup(first) {
       let used = false;
       const r2 = await sample('Usa lo strumento ora e poi rispondi con una parola.', {tools:[{name:'ora_attuale', description:'Restituisce l\'ora attuale', inputSchema:{type:'object', properties:{fuso:{type:'string', description:'Fuso orario'}}}, execute:async () => { used = true; return new Date().toISOString(); }}]});
       out.push(used ? 'Strumenti: ✓' : 'Strumenti: il modello non li ha usati (' + (r2.text || '').slice(0, 40) + ')');
-      msg(out.join(' · ') + '. L\'AI funziona.', 'ok');
-    } catch (x) { out.push('Errore: ' + (x.message || x) + (x.raw && !String(x.message).includes(x.raw.slice(0, 40)) ? ' — ' + x.raw.slice(0, 200) : '')); msg(out.join(' · '), 'bad'); }
+      const le = lastErrs(3); msg(out.join(' · ') + '. L\'AI funziona.' + (le.length ? '\n\nErrori recenti:\n' + le.join('\n') : ''), 'ok');
+    } catch (x) { out.push('Errore: ' + (x.message || x) + (x.raw && !String(x.message).includes(x.raw.slice(0, 40)) ? ' — ' + x.raw.slice(0, 200) : '')); const le = lastErrs(); msg(out.join(' · ') + (le.length ? '\n\nUltimi errori:\n' + le.join('\n') : ''), 'bad'); }
     finally { b.disabled = false; }
   });
   el.querySelector('[data-share]')?.addEventListener('click', async () => {
