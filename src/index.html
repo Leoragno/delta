@@ -879,7 +879,7 @@ ${brain.diario ? `=== Diario del ${brain.diario.data} (30-Diario/${brain.diario.
 ${(brain.lezioni || '(ancora nessuna)').slice(-6000)}
 
 === La squadra ===
-${AG.map(x => `- ${x.name}${x.num ? ` (${x.num})` : ''}: ${x.role.split('\n')[0]}`).join('\n')}
+${AG.map(x => `- ${x.name}${x.id === a.id ? ' (sei tu)' : ''} [id: ${x.id}]: ${x.role.split('\n')[0]} — strumenti: ${x.caps.map(k => CAPN[k]).join(', ') || 'nessuno'}`).join('\n')}
 
 Strumenti che hai: ${a.caps.map(k => CAPN[k]).join(', ') || 'nessuno'}.
 Se ti serve qualcosa che non è qui sopra, cercalo nel vault (se puoi leggerlo) invece di inventare. Quando impari un fatto stabile su Leonardo, salvalo nel vault (se puoi scriverci), di solito in ${F_MEMORIA}. Non inviare mai email o messaggi e non toccare l'agenda: solo bozze.
@@ -1624,7 +1624,7 @@ function newAgent() {
     const num = `+00 ${Math.max(100, ...nums) + 1}`;
     const caps = [...$('#modal').querySelectorAll('.tls input:checked')].map(x => x.value);
     const q = v => '"' + String(v).replace(/["\\]/g,'').replace(/\n/g,' ') + '"';
-    const md = `---\nnome: ${q(nome)}\nnumero: ${q(num)}\ncolore: ${q(col)}\nvoce: ${$('#naVoce').value}\nstrumenti: [${caps.join(', ')}]\nicona: ${ic}\n${tag ? `etichetta: ${q(tag)}\n` : ''}esempi: []\n---\n# ${nome.replace(/\n/g,' ')}\n\n${ruolo}\n`;
+    const md = `---\nnome: ${q(nome)}\nnumero: ${q(num)}\ncolore: ${q(col)}\nvoce: ${$('#naVoce').value}\nstrumenti: [${caps.join(', ')}]\nicona: ${ic}\n${tag ? `etichetta: ${q(tag)}\n` : ''}esempi: []\n---\n# ${nome.replace(/\n/g,' ')}\n\n${ruolo.split(/(?<=[.!?])\s/)[0]}\n\n## Di cosa ti occupi\n${ruolo}\n\n## I tuoi file\n- (ancora nessuno: quando ne serve uno, crealo in 20-Progetti/ o 50-Conoscenza/ e scrivilo qui)\n\n## A chi passi la palla\n- Giornata, priorità e tutto il resto → Ares.\n\n## Limiti\n- Non invii messaggi o email e non spendi soldi: prepari, Leonardo approva.\n`;
     const btn = e.submitter || $('#naf .btn'); btn.disabled = true; btn.textContent = 'Creo…';
     try {
       await compose('GITHUB_CREATE_OR_UPDATE_FILE_CONTENTS', {owner:own(), repo:rep(), path:`${DIR_AGENTI}/${id}.md`, content:md, message:`delta: nuovo agente ${nome}`});
