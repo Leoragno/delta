@@ -246,6 +246,7 @@ const TOOLS = {
   GMAIL_FETCH_EMAILS:gmailFetch,
   GMAIL_CREATE_EMAIL_DRAFT:gmailDraft,
   GOOGLECALENDAR_EVENTS_LIST:calList,
+  GOOGLECALENDAR_LIST_CALENDARS:() => gapi('https://www.googleapis.com/calendar/v3/users/me/calendarList?minAccessRole=reader'),
 };
 const mcp = {async callTool(server, tool, args) {
   const t = args?.tools?.[0], f = TOOLS[t?.tool_slug];

@@ -183,6 +183,11 @@ main.finding #msgs{padding-top:calc(var(--hh) + env(safe-area-inset-top,0px) + 5
 .mb svg{width:16px;height:16px}
 @media(hover:hover){.b:hover .mb{opacity:.9}}
 .ag-act{display:flex;gap:6px;margin:6px 0 2px 36px;flex-wrap:wrap}
+.qcard{margin:14px 6px 6px;padding:14px 16px;border-radius:20px;background:color-mix(in srgb,var(--c) 12%,var(--panel));border:1px solid color-mix(in srgb,var(--c) 35%,transparent);animation:pop .3s ease-out}
+.qcard>b{display:flex;align-items:center;gap:6px;color:color-mix(in srgb,var(--c) 80%,var(--ink));font-size:.92em}.qcard>b svg{width:16px;height:16px}
+.qcard ul{margin:8px 0;padding-left:20px}.qcard li{margin:4px 0}.qcard p{margin:0 0 10px;color:var(--mute);font-size:.85em}
+.qcard div{display:flex;gap:8px}.qcard button{font:inherit;font-size:.9em;font-weight:600;border:0;border-radius:999px;padding:8px 16px;cursor:pointer;background:var(--c);color:#fff}
+.qcard button[data-qa=later]{background:transparent;color:var(--mute);border:1px solid var(--line)}
 .ag-act button{font-size:13px;font-weight:600;color:var(--acc);padding:5px 10px;border-radius:12px;background:var(--fill)}
 .relay{align-self:center;max-width:min(90%,540px);margin:8px 0;font-size:14px;color:var(--mute);background:var(--fill);border-radius:14px;overflow:hidden}
 .relay summary{list-style:none;cursor:pointer;display:flex;align-items:center;gap:6px;padding:7px 12px;min-height:34px}
@@ -753,7 +758,7 @@ async function loadBrain(progress) {
       group:meta.gruppo === true, caps:Array.isArray(meta.strumenti) ? meta.strumenti.filter(x => CAPN[x]) : [],
       ask:Array.isArray(meta.esempi) ? meta.esempi : [], role:body.replace(/^#.*\n+/,'').trim()});
   });
-  return {regole:texts[0], memoria:texts[1], lezioni:texts[2], diario:texts[3] ? {data:ymd(oggi), testo:texts[3]} : texts[4] ? {data:ymd(ieri), testo:texts[4]} : null, scuola:texts[5], scadenze:texts[6], agents, at:Date.now(), day:ymd(oggi)};
+  return {regole:texts[0], memoria:texts[1], lezioni:texts[2], diario:texts[3] ? {data:ymd(oggi), testo:texts[3]} : texts[4] ? {data:ymd(ieri), testo:texts[4]} : null, scuola:texts[5], scadenze:texts[6], ieri:{data:ymd(ieri), testo:texts[4]}, agents, at:Date.now(), day:ymd(oggi)};
 }
 function applyBrain(b) {
   brain = b;
@@ -786,8 +791,21 @@ const TOOLS = {
   agenda: [{name:'agenda_leggi', description:"Legge gli eventi di Google Calendar di Leonardo tra due date incluse.",
     inputSchema:{type:'object',properties:{da:{type:'string',description:'AAAA-MM-GG'},a:{type:'string',description:'AAAA-MM-GG (inclusa)'}},required:['da','a']},
     async execute(i) {
-      const d = await compose('GOOGLECALENDAR_EVENTS_LIST', {calendarId:'primary', timeMin:bound(i.da), timeMax:bound(i.a,true), orderBy:'startTime', singleEvents:true, timeZone:'Europe/Rome', fields:'items(summary,start,end,location,description),nextPageToken'});
-      return (d?.items || []).map(e => ({titolo:e.summary, inizio:e.start?.dateTime||e.start?.date, fine:e.end?.dateTime||e.end?.date, luogo:e.location, note:String(e.description||'').slice(0,200)}));
+      /* tutti i calendari (personale, Famiglia, Festività…), non solo il principale */
+      let cals = [{id:'primary', nome:'Personale'}];
+      try {
+        const l = await compose('GOOGLECALENDAR_LIST_CALENDARS', {});
+        const items = l?.items || l?.calendars || l?.data?.items || [];
+        const ok = items.filter(c => c?.id && !c.hidden && c.selected !== false).map(c => ({id:c.id, nome:c.summaryOverride || c.summary || c.id, primary:!!c.primary}));
+        if (ok.length) cals = ok;
+      } catch {}
+      const per = await Promise.all(cals.slice(0, 12).map(async c => {
+        try {
+          const d = await compose('GOOGLECALENDAR_EVENTS_LIST', {calendarId:c.id, timeMin:bound(i.da), timeMax:bound(i.a,true), orderBy:'startTime', singleEvents:true, timeZone:'Europe/Rome', fields:'items(summary,start,end,location,description),nextPageToken'});
+          return (d?.items || []).map(e => ({calendario:c.primary ? 'Personale' : c.nome, titolo:e.summary, inizio:e.start?.dateTime||e.start?.date, fine:e.end?.dateTime||e.end?.date, luogo:e.location, note:String(e.description||'').slice(0,200)}));
+        } catch (e) { if (c.id === 'primary' || c.primary) throw e; return []; }
+      }));
+      return per.flat().sort((a, b) => String(a.inizio).localeCompare(String(b.inizio)));
     }}],
   bozza: [{name:'bozza_email_crea', description:"Crea una BOZZA in Gmail, senza inviarla. Solo se Leonardo chiede di scrivere o rispondere a qualcuno.",
     inputSchema:{type:'object',properties:{a:{type:'string',description:'Email del destinatario'},oggetto:{type:'string'},testo:{type:'string'}},required:['a','oggetto','testo']},
@@ -870,6 +888,7 @@ Come lavorare bene:
 - Sii concreto: date, orari, nomi, numeri. Niente frasi generiche, niente scuse, non ripetere la domanda.
 - Quando ha senso, chiudi con un prossimo passo proposto ("Vuoi che…?").
 - Se non sai una cosa, dillo in una riga e proponi come scoprirla.
+- Se Leonardo risponde alle «Domande del brief», salva subito ogni risposta nella nota giusta (memoria, scuola, idee: leggila prima e riscrivila completa), poi conferma in una riga cosa hai salvato e dove.
 Scrivi come in una chat di messaggi: breve, in italiano. Puoi usare **grassetto**, *corsivo* ed elenchi con "- ", niente titoli né tabelle. Se Leonardo allega una foto, la vedi insieme al suo ultimo messaggio. I messaggi segnati [messaggio vocale] sono vocali trascritti: possono avere piccoli errori di trascrizione. Se Leonardo ti chiede esplicitamente un vocale, inizia la risposta con [VOCALE] e scrivi come parleresti.
 
 Adesso è ${now.toLocaleDateString('it-IT',{weekday:'long',day:'numeric',month:'long',year:'numeric'})}, ore ${hm(now)}. Oggi = ${ymd(now)}.
@@ -1205,6 +1224,31 @@ function banner(c) {
   if (c.group) return `<div class="hero grp"><div class="crew">${AG.slice(0,5).map(a => avatar(a,'sm')).join('')}</div><div class="ht"><b style="font-size:30px">${esc(c.name)}</b><span>${esc(c.title || `${AG.length} agenti insieme`)}</span></div></div>`;
   return `<div class="hero ic" style="--c:${c.col}"><div class="wm"><svg viewBox="0 0 24 24">${AVI[c.icon] || ''}</svg></div><div class="big"><svg viewBox="0 0 24 24">${AVI[c.icon] || ''}</svg></div><div class="ht"><b style="font-size:30px">${esc(c.name)}</b><span>${esc(c.title || c.tag || '')}</span></div></div>`;
 }
+function briefQs() {
+  /* le domande dei «Compiti bloccati» scritte da Ares nel diario */
+  const scan = t => {
+    const out = []; const lines = String(t || '').split('\n');
+    lines.forEach((l, i) => {
+      if (!/compiti bloccati/i.test(l) || !/^\s*(#|\*\*)/.test(l)) return;
+      for (const line of lines.slice(i + 1)) {
+        if (/^\s*(#|\*\*)/.test(line) && out.length) break;
+        if (/^\s*$/.test(line)) { if (out.length) break; continue; }
+        const m = line.match(/^\s*[-*]\s+(.*)$/); if (m && /\?/.test(m[1])) out.push(m[1].replace(/\*\*/g, '').trim());
+      }
+    });
+    return out;
+  };
+  let day = brain?.diario, out = scan(day?.testo);
+  if (!out.length && brain?.ieri?.testo && day?.data !== brain.ieri.data) { day = brain.ieri; out = scan(day.testo); }
+  if (!out.length) return null;
+  const key = day.data + ':' + out.join('|').length;
+  return (store.get('ares-qdone') || []).includes(key) ? null : {key, qs:out};
+}
+function qCard(c) {
+  if (c.id !== CHATS[0]?.id) return '';
+  const q = briefQs(); if (!q) return '';
+  return `<div class="qcard" style="--c:${c.col}"><b>${svg('spark')} ${esc(c.name)} ti chiede</b><ul>${q.qs.map(x => `<li>${esc(x)}</li>`).join('')}</ul><p>Rispondi in un messaggio: compila ${esc(c.name)} le note per te.</p><div><button type="button" data-qa="go">Rispondi</button><button type="button" data-qa="later">Più tardi</button></div></div>`;
+}
 function renderMsgs(force) {
   const box = $('#msgs'), c = byId[cur]; if (!c) { box.innerHTML = ''; return; }
   const near = box.scrollHeight - box.scrollTop - box.clientHeight < 120;
@@ -1213,7 +1257,7 @@ function renderMsgs(force) {
   if (shownChat !== cur) { shownChat = cur; showN = 120; known = new Set(all.map(m => m.id)); }
   const list = all.slice(-showN), more = all.length - list.length;
   if (!list.length) {
-    box.innerHTML = banner(c) + `<div class="empty"><h2>${nameH(c)}</h2><div class="num">${esc(c.num)}</div><p>${esc(c.role.split('\n')[0])}</p><div class="chips">${c.ask.map(s => `<button type="button" data-ask="${esc(s)}">${svg('spark')}<span>${esc(s)}</span></button>`).join('')}</div></div><div id="typ"></div>`;
+    box.innerHTML = banner(c) + qCard(c) + `<div class="empty"><h2>${nameH(c)}</h2><div class="num">${esc(c.num)}</div><p>${esc(c.role.split('\n')[0])}</p><div class="chips">${c.ask.map(s => `<button type="button" data-ask="${esc(s)}">${svg('spark')}<span>${esc(s)}</span></button>`).join('')}</div></div><div id="typ"></div>`;
     $('#down').hidden = true; return;
   }
   let lastDay = '', html = more > 0 ? `<button type="button" class="older" data-older>Mostra ${Math.min(more, 120)} messaggi precedenti</button>` : '';
@@ -1230,7 +1274,7 @@ function renderMsgs(force) {
   });
   const lm = list[list.length-1];
   if (!busy[cur] && (lm.role === 'err' || (lm.role === 'agent' && lm.cut))) html += `<div class="ag-act"><button type="button" data-regen>${svg('redo')} ${lm.role === 'err' ? 'Riprova' : 'Rigenera'}</button></div>`;
-  box.innerHTML = (more > 0 ? '' : banner(c)) + html + '<div id="typ"></div>';
+  box.innerHTML = (more > 0 ? '' : banner(c)) + html + qCard(c) + '<div id="typ"></div>';
   if (force || stickBottom || near) { box.scrollTop = box.scrollHeight; newBelow = 0; }
   else { box.scrollTop = prevTop; newBelow++; }
   stickBottom = false;
@@ -1679,6 +1723,13 @@ const box = $('#msgs');
 box.addEventListener('scroll', downBtn, {passive:true});
 $('#down').addEventListener('click', () => { box.scrollTo({top:box.scrollHeight, behavior:'smooth'}); newBelow = 0; });
 box.addEventListener('click', e => {
+  const qa = e.target.closest('[data-qa]');
+  if (qa) {
+    const q = briefQs(); if (!q) return;
+    store.set('ares-qdone', [...(store.get('ares-qdone') || []).slice(-20), q.key]);
+    if (qa.dataset.qa === 'go') { pend = {reply:{id:'brief', from:CHATS[0].id, name:'Domande del brief', text:q.qs.join(' · ').slice(0, 600)}}; renderBar(); inp.focus(); }
+    renderMsgs(); return;
+  }
   const a = e.target.closest('[data-ask]'); if (a) { inp.value = a.dataset.ask; send(); return; }
   if (e.target.closest('[data-older]')) { const h = box.scrollHeight; showN += 120; stickBottom = false; renderMsgs(); box.scrollTop = box.scrollHeight - h; return; }
   if (e.target.closest('[data-regen]')) return regen(cur);
