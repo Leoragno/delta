@@ -994,7 +994,37 @@ Rispondi solo con JSON: {"agenti":["id", ...]}`, {cache:false, modelTier:'quick'
   stopped[chatId] = false;
 }
 const stopped = {};
+/* ---------- suoni (Web Audio, niente file). Spenti finché Leonardo non li accende.
+   Materia: bronzo (l'elmo di Ares). Firma: «ting» di bronzo alla risposta. ---------- */
+const sfx = (() => {
+  let ctx = null, out = null; const last = {};
+  const init = () => {
+    if (ctx) return ctx.state === 'suspended' ? ctx.resume() : null;
+    const AC = window.AudioContext || window.webkitAudioContext; if (!AC) return;
+    ctx = new AC(); const comp = ctx.createDynamicsCompressor(); comp.threshold.value = -18; comp.ratio.value = 4;
+    out = ctx.createGain(); out.gain.value = 0.32; out.connect(comp); comp.connect(ctx.destination);
+  };
+  const tone = (f, t, dur, vol, glide) => { const o = ctx.createOscillator(), g = ctx.createGain(); o.type = 'sine'; o.frequency.setValueAtTime(f, t); if (glide) o.frequency.exponentialRampToValueAtTime(f * glide, t + dur);
+    g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(vol, t + 0.006); g.gain.exponentialRampToValueAtTime(0.0001, t + dur); o.connect(g); g.connect(out); o.start(t); o.stop(t + dur + 0.02); };
+  const noise = (t, dur, vol, f0, f1) => { const n = Math.ceil(ctx.sampleRate * dur), b = ctx.createBuffer(1, n, ctx.sampleRate), d = b.getChannelData(0); for (let i = 0; i < n; i++) d[i] = Math.random() * 2 - 1;
+    const src = ctx.createBufferSource(), bp = ctx.createBiquadFilter(), g = ctx.createGain(); src.buffer = b; bp.type = 'bandpass'; bp.Q.value = 1.2; bp.frequency.setValueAtTime(f0, t); bp.frequency.exponentialRampToValueAtTime(f1, t + dur);
+    g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(vol, t + dur * 0.3); g.gain.exponentialRampToValueAtTime(0.0001, t + dur); src.connect(bp); bp.connect(g); g.connect(out); src.start(t); };
+  const play = kind => {
+    if (!prefs.sound || document.hidden) return; init(); if (!ctx) return;
+    const now = performance.now(); if (now - (last[kind] || 0) < 70) return; last[kind] = now;
+    const t = ctx.currentTime + 0.01;
+    if (kind === 'sent') { noise(t, 0.16, 0.22, 900, 3800); tone(880, t + 0.02, 0.09, 0.05, 1.5); }
+    else if (kind === 'reply') { for (const [r, v] of [[1, 0.16], [2.76, 0.06], [5.4, 0.025]]) tone(740 * r, t, 0.55 / Math.sqrt(r), v); tone(1110, t + 0.09, 0.4, 0.07); }
+    else if (kind === 'recon') tone(660, t, 0.08, 0.1, 1.25);
+    else if (kind === 'recoff') tone(820, t, 0.08, 0.1, 0.8);
+    else if (kind === 'tick') { noise(t, 0.03, 0.12, 2500, 2500); tone(1400, t, 0.04, 0.03); }
+  };
+  addEventListener('pointerdown', () => { if (prefs.sound) init(); }, {passive:true});
+  document.addEventListener('visibilitychange', () => { if (ctx) document.hidden ? ctx.suspend() : (prefs.sound && ctx.resume()); });
+  return {play};
+})();
 function arrived(a, chatId, text, isVoice) {
+  sfx.play('reply');
   if ((prefs.autoread || isVoice) && tts && chatId === cur && !document.hidden) setTimeout(() => { const m = [...msgs].reverse().find(x => x.chat === chatId && x.role === 'agent'); if (m) play(m.id); }, 150);
   if (chatId !== cur || document.hidden || (narrow() && !$('#app').classList.contains('chat'))) {
     const c = byId[chatId];
@@ -1009,7 +1039,7 @@ async function send() {
   const m = {chat:chatId, role:'user', text, reply:pend.reply, fwd:pend.fwd, img:img?.thumb};
   $('#inp').value = ''; delete drafts[chatId]; store.set('ares-drafts', drafts); pend = {}; grow(); renderBar(); syncAct();
   stickBottom = true;
-  await addMsg(m);
+  sfx.play('sent'); await addMsg(m);
   const images = img ? [img.blob] : undefined;
   if (byId[chatId].group) await groupReply(chatId, images); else await agentReply(byId[chatId], chatId, images);
 }
@@ -1171,6 +1201,7 @@ function settingsHTML() {
   <div class="gl"><h3>Chat</h3><div class="box">
    <div class="row"><span>Risposte</span>${seg('tier',[['quick','Veloci'],['default','Bilanciate'],['complex','Massime']])}</div>
    ${tog('enter','Invio con il tasto Enter')}
+   ${tog('sound','Suoni dei messaggi')}
    ${tts ? tog('voiceback','Rispondi con un vocale ai miei vocali') + tog('autoread','Leggi ad alta voce tutte le risposte') : ''}
   </div><p class="hint">«Massime» ragiona più a fondo ma risponde più lentamente. Con Invio attivo, Maiusc+Invio va a capo.</p></div>
   <div class="gl"><h3>Cervello</h3><div class="box">
@@ -1517,7 +1548,7 @@ $('#list').addEventListener('click', async e => {
     for (const c of CHATS) await clearChat(c.id); toast('Chat svuotate');
   }
 });
-$('#list').addEventListener('change', e => { const s = e.target.closest('input[data-set]'); if (s) { prefs[s.dataset.set] = s.checked; applyPrefs(); } });
+$('#list').addEventListener('change', e => { const s = e.target.closest('input[data-set]'); if (s) { prefs[s.dataset.set] = s.checked; applyPrefs(); if (s.dataset.set === 'sound' && s.checked) sfx.play('reply'); } });
 $('#list').addEventListener('contextmenu', e => { const b = e.target.closest('.ci'); if (b) { e.preventDefault(); openMenu('chat', b.dataset.id, e.clientX, e.clientY); } });
 $('#back').addEventListener('click', () => { closeFind(); $('#app').classList.remove('chat'); renderSide(); });
 const toggleInfo = () => { const i = $('#info'); i.hidden = !i.hidden; if (!i.hidden) renderInfo(); };
@@ -1663,6 +1694,7 @@ function recUI() {
 }
 function recEnd() { if (rec) clearInterval(rec.timer); rec = null; recUI(); syncAct(); }
 async function recFinish(as) {
+  if (rec && !rec.closing && as === 'del') sfx.play('recoff');
   if (!rec || rec.closing) return; rec.closing = true;
   const secs = Math.max(1, Math.round(((rec.t1 || Date.now()) - rec.t0) / 1000));
   const r = rec;
@@ -1693,7 +1725,7 @@ async function sendVoice(text, secs, blob, file) {
   }
   const m = {chat:chatId, role:'user', text, voice:{d:secs}, audio, file, reply:pend.reply, fwd:pend.fwd};
   pend = {}; renderBar(); stickBottom = true;
-  await addMsg(m);
+  sfx.play('sent'); await addMsg(m);
   if (byId[chatId].group) await groupReply(chatId); else await agentReply(byId[chatId], chatId);
 }
 $('#rdel').addEventListener('click', () => recFinish('del'));
@@ -1704,6 +1736,7 @@ $('#act').addEventListener('click', () => {
   if (mode === 'stop') return stop(cur);
   if (mode === 'send') return send();
   if (!(dict || canRec) || rec) return;
+  sfx.play('recon');
   const r = rec = {t0:Date.now(), text:'', part:'', live:true, dict:!!dict && !(dict.solo && canRec), chunks:[]};
   if (r.dict) dict.start().then(() => {}, e => { r.dict = false; if (e?.code === 'not_granted') { dict = null; syncAct(); } if (!r.mr && rec === r) { recEnd(); toast('Microfono non consentito'); } else recUI(); });
   if (playing) { stopAll(); endPlay(); }
