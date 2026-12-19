@@ -371,7 +371,7 @@ const css = `#dset{position:fixed;inset:0;z-index:999;display:grid;place-items:c
 #dset legend{float:left;font-weight:600;padding:0;margin-bottom:4px}#dset legend+*{clear:both}
 #dset input{font:inherit;width:100%;padding:12px;border-radius:11px;border:1px solid var(--line,#333);background:var(--bg,#000);color:inherit}
 #dset a{color:var(--acc,#ff8a1f)}#dset ol{margin:0;padding-left:20px;color:var(--ink2,#999);font-size:13.5px}#dset ol li{margin:2px 0}
-#dset .go{font:inherit;font-weight:600;padding:14px;border:0;border-radius:14px;background:var(--acc,#ee6a10);color:#fff;cursor:pointer}
+#dset .go{font:inherit;font-weight:600;padding:14px;border:0;border-radius:14px;background:var(--acc-ink,#b9530c);color:#fff;cursor:pointer}
 #dset .sec{font:inherit;padding:11px;border-radius:12px;border:1px solid var(--line,#333);background:transparent;color:inherit;cursor:pointer}
 #dset .msg{min-height:1.4em;font-size:14px}#dset .msg.bad{color:#ff6b5e}#dset .msg.ok{color:#34c759}
 #dset .x{align-self:flex-end;background:none;border:0;color:inherit;font-size:15px;cursor:pointer;padding:6px}

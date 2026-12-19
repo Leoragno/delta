@@ -493,6 +493,9 @@ h1,h2,.hero .ht b{text-wrap:balance}
 img.ph,#bar img{outline:1px solid oklch(0 0 0 / .1);outline-offset:-1px}
 :root[data-theme=dark] img.ph,:root[data-theme=dark] #bar img{outline-color:oklch(1 0 0 / .1)}
 @media (prefers-color-scheme:dark){:root:not([data-theme=light]) img.ph,:root:not([data-theme=light]) #bar img{outline-color:oklch(1 0 0 / .1)}}
+/* contrasto: dove c'è testo bianco su colore, il colore è un po' più scuro (≥ 4.5:1); le icone restano col colore pieno */
+:root{--acc-ink:color-mix(in oklab,var(--acc) 72%,#000)}
+.seg button[aria-pressed=true],.badge,.btn,.qcard button:not([data-qa=later]){background:var(--acc-ink)}
 /* impostazioni sul telefono: le scelte non si schiacciano mai */
 .pick,.gl .row>span.pick{flex:none;margin-left:auto}.pick button{white-space:nowrap}
 @media (max-width:460px){.set .row:has(.pick){flex-wrap:wrap;row-gap:8px}.set .row:has(.pick)>.pick{margin-left:auto}}
