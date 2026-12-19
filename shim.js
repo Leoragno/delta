@@ -7,7 +7,7 @@
    Le chiavi restano solo su questo dispositivo (localStorage). */
 (() => {
 'use strict';
-const VERSION = '2026.12.19-2050';
+const VERSION = '2026.12.19-2116';
 window.DELTA_VERSION = VERSION;
 const CFG = 'delta-cfg';
 const cfg = (() => { try { return JSON.parse(localStorage.getItem(CFG)) || {}; } catch { return {}; } })();
@@ -119,7 +119,8 @@ async function call(tier, contents, extra, signal) {
     for (const model of chain) {
       try { const j = await gen(model, contents, extra, signal); GOOD[q] = model; window.DELTA_MODEL = model; return j; }
       catch (e) {
-        if (signal?.aborted || e.code === 'bad_key' || e.code === 'offline') throw e;
+        if (signal?.aborted || e.code === 'bad_key' || (e.code === 'offline' && (navigator.onLine === false || document.hidden))) throw e;
+        if (e.code === 'offline') { last = e; continue; } /* rete caduta un attimo: provo subito il modello dopo */
         if (!(e.status === 429 || e.status >= 500 || e.status === 404 || (e.status === 400 && /model|not supported|not found/i.test(e.raw || '')))) throw e;
         last = e; if (e.wait) wait = Math.max(wait, e.wait); if (e.status === 429) { if (!e.daily) daily = false; } else daily = false; if (GOOD[q] === model) delete GOOD[q];
       }

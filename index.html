@@ -957,6 +957,8 @@ function note(t) { $('#note').textContent = t || ''; }
 async function agentReply(a, chatId, images) {
   const ctl = new AbortController(); ctrls[chatId] = ctl;
   busy[chatId] = a.id; streamTxt[chatId] = ''; setStatus(); showTyping(a, chatId);
+  let away = document.hidden; const onVis = () => { if (document.hidden) away = true; };
+  document.addEventListener('visibilitychange', onVis);
   try {
     const opts = {cache:false, modelTier:prefs.tier || 'default', tools:toolsFor(a, chatId, true), signal:ctl.signal,
       onText:({text}) => { if (text && text !== 'Thinking...') { streamTxt[chatId] = text; showTyping(a, chatId); } }};
@@ -974,14 +976,31 @@ async function agentReply(a, chatId, images) {
       const part = (e?.text || streamTxt[chatId] || '').trim();
       if (part) await addMsg({chat:chatId, role:'agent', from:a.id, text:part + ' …', cut:true});
     } else {
+      if (away && (e?.code === 'offline' || e?.code === 'timeout') && !retryLater.has(chatId)) {
+        /* il telefono chiude la connessione quando l'app resta in secondo piano: riprovo da solo appena torni */
+        retryLater.add(chatId);
+        await addMsg({chat:chatId, role:'err', from:a.id, text:'La risposta si è interrotta perché Delta era in secondo piano. Riprovo da solo appena torni qui.'});
+        if (!document.hidden) setTimeout(retryNow, 300);
+        return;
+      }
       const why = e?.code === 'rate_limited' ? (/oggi|non è gratuito/.test(e.message || '') ? 'Non riesco a rispondere: ' + e.message + '. In Impostazioni → Connessioni → «Prova l\'AI» vedi i dettagli.' : 'Ho raggiunto il limite gratuito di Gemini per questo minuto: aspetta un minuto e riprova (se succede spesso, scegli Risposte «Veloci»).')
         : e?.code === 'timeout' ? 'Gemini non risponde (tempo scaduto su tutti i modelli): riprova tra poco. In Impostazioni → Connessioni → «Prova l\'AI» vedi i dettagli.'
         : e?.code === 'bad_key' ? 'La chiave di Gemini non funziona: controllala in Impostazioni → Connessioni.'
         : 'Non sono riuscito a rispondere: ' + (e?.message || 'errore sconosciuto') + '.';
       await addMsg({chat:chatId, role:'err', from:a.id, text:why});
     }
-  } finally { busy[chatId] = null; ctrls[chatId] = null; streamTxt[chatId] = ''; hideTyping(chatId); setStatus(); }
+  } finally { document.removeEventListener('visibilitychange', onVis); busy[chatId] = null; ctrls[chatId] = null; streamTxt[chatId] = ''; hideTyping(chatId); setStatus(); }
 }
+const retryLater = new Set();
+function retryNow() {
+  if (document.hidden) return;
+  for (const id of [...retryLater]) {
+    retryLater.delete(id);
+    const last = msgs.filter(m => m.chat === id).pop();
+    if (last?.role === 'err' && byId[id] && !busy[id]) regen(id);
+  }
+}
+document.addEventListener('visibilitychange', () => { if (!document.hidden) setTimeout(retryNow, 800); });
 async function groupReply(chatId, images) {
   const g = byId[chatId]; busy[chatId] = AG[0]?.id; setStatus();
   let ids = [AG[0]?.id];
