@@ -7,7 +7,7 @@
    Le chiavi restano solo su questo dispositivo (localStorage). */
 (() => {
 'use strict';
-const VERSION = '2026.12.19-2034';
+const VERSION = '2026.12.19-2037';
 window.DELTA_VERSION = VERSION;
 const CFG = 'delta-cfg';
 const cfg = (() => { try { return JSON.parse(localStorage.getItem(CFG)) || {}; } catch { return {}; } })();
@@ -354,7 +354,9 @@ const dictation = SR ? (() => {
   try {
     const bin = atob(m[1].replace(/-/g, '+').replace(/_/g, '/'));
     const d = JSON.parse(new TextDecoder().decode(Uint8Array.from(bin, c => c.charCodeAt(0))));
-    if (d.gemini && d.gh && /^[\w.-]+\/[\w.-]+$/.test(d.repo || '')) {
+    const cur = repo();
+    const ask = `Collegare Delta con le chiavi di questo link?\n\nSecond brain: ${d.repo}${cur && cur !== d.repo ? `\n(ATTENZIONE: ora sei collegato a ${cur}. Se il link non l'hai creato tu, premi Annulla.)` : ''}`;
+    if (d.gemini && d.gh && /^[\w.-]+\/[\w.-]+$/.test(d.repo || '') && confirm(ask)) {
       Object.assign(cfg, {gemini:d.gemini, gh:d.gh, gclient:d.gclient || ''}); saveCfg();
       localStorage.setItem('ares-repo', JSON.stringify(d.repo)); localStorage.removeItem('ares-brain');
     }
