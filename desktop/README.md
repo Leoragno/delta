@@ -8,6 +8,10 @@ Ares che vede lo schermo, ti ascolta, ti risponde a voce e usa mouse e tastiera 
 3. In Delta: Impostazioni → Connessioni → «Crea il link di collegamento»; incolla il link in Ares Desktop.
 
 ## Uso
+- **Pulsanti per nome**: Ares legge i pulsanti e i campi della finestra come un lettore di schermo e li clicca per nome; le coordinate le usa solo per le icone senza nome.
+- **Comandi istantanei** (scritti, senza AI e senza consumare quota): «che ore sono», «alza/abbassa il volume», «muto», «pausa», «prossima», «apri la calcolatrice», «blocca il pc».
+- **Segreti**: chiavi, password, codici di verifica, IBAN e numeri di carta vengono nascosti prima di arrivare a Gemini; Ares non scrive mai nei campi password.
+- In passo passo guarda al massimo 8 schermate per richiesta, poi chiede se continuare; in diretta si chiude da solo dopo 5 minuti senza richieste.
 - **Avvia** (o Ctrl+Alt+A): Ares vede lo schermo e ti ascolta. Parla o scrivi.
 - Prima di inviare, pagare, pubblicare o cancellare chiede conferma.
 - **Fermarlo**: muovi il mouse mentre agisce (si mette in pausa), Esc due volte, Stop o Ctrl+Alt+A.
@@ -23,3 +27,6 @@ La chiave resta sul PC in `%APPDATA%\AresDesktop\config.json`.
 
 ## Sviluppo
 `pip install -r requirements.txt && python ares_desktop.py`. L'eseguibile lo crea GitHub Actions (`.github/workflows/ares-desktop.yml`) a ogni modifica di questa cartella.
+
+## Crediti
+Idee e codice adattati da [Open Ultron](https://github.com/codeWithNitish01/OpenUltron) (Apache 2.0): vedi `NOTICE-OpenUltron.txt` e `LICENSE-OpenUltron.txt`.
