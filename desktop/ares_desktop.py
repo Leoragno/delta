@@ -79,9 +79,11 @@ def parse_link(text):
     if m:
         raw = m.group(1) + "=" * (-len(m.group(1)) % 4)
         d = json.loads(base64.urlsafe_b64decode(raw).decode("utf-8"))
-        return {"gemini": d.get("gemini", ""), "gh": d.get("gh", ""), "repo": d.get("repo", "")}
+        return {"gemini": d.get("gemini", ""), "gh": d.get("gh", ""), "repo": d.get("repo", ""), "openrouter": d.get("openrouter", "")}
     if text.startswith("AIza"):
         return {"gemini": text}
+    if text.startswith("sk-or-"):
+        return {"openrouter": text}
     raise ValueError("Incolla il link di collegamento di Delta oppure la chiave di Gemini (inizia con AIza).")
 
 
@@ -563,7 +565,7 @@ STEP_MODELS = ["gemini-flash-latest", "gemini-2.5-flash", "gemini-flash-lite-lat
 class Brain:
     def __init__(self, app):
         self.app = app
-        self.client = genai.Client(api_key=app.cfg["gemini"])
+        self.client = genai.Client(api_key=app.cfg.get("gemini") or "nessuna")
         self.loop = None
         self.session = None
         self.handle = None
@@ -590,9 +592,17 @@ class Brain:
         app.set_status("Leggo il second brain…")
         self.prompt = await asyncio.to_thread(build_prompt, app.vault)
         try:
-            ok = await self._live()
+            try:
+                ok = await self._live() if self.app.cfg.get("gemini") else False
+            except Exception as e:
+                if not (is_quota(e) and self.app.cfg.get("openrouter")):
+                    raise
+                ok = False
+                self.gem_pause = time.time() + 3600
+                app.log("sistema", "Gemini ha finito il limite gratuito: uso la riserva OpenRouter in modalità passo passo.")
             if not ok and not self.stopper.is_set():
-                app.log("sistema", "La modalità in diretta non è disponibile con la tua chiave: passo alla modalità passo passo (solo testo).")
+                if not getattr(self, "gem_pause", 0):
+                    app.log("sistema", "La modalità in diretta non è disponibile con la tua chiave: passo alla modalità passo passo (solo testo).")
                 await self._steps()
         except Exception as e:
             app.log("errore", explain(e))
@@ -808,14 +818,13 @@ class Brain:
                         c.parts[i] = types.Part(text="[elenco precedente]")
             hist.append(types.Content(role="user", parts=[types.Part(text="Elementi adesso (usa «clicca_elemento» con il numero):\n" + app.hide(els)),
                                                           types.Part(text="Schermo adesso:"), types.Part.from_bytes(data=jpg, mime_type="image/jpeg")]))
-            resp = await self._gen(hist, cfg)
-            cand = (resp.candidates or [None])[0]
-            if not cand or not cand.content:
-                app.log("errore", "Gemini non ha dato una risposta")
+            content = await self._gen(hist, cfg)
+            if not content or not content.parts:
+                app.log("errore", "il modello non ha dato una risposta")
                 return
-            hist.append(cand.content)
-            calls = [p.function_call for p in cand.content.parts or [] if p.function_call]
-            words = "".join(p.text or "" for p in cand.content.parts or [] if p.text and not p.thought).strip()
+            hist.append(content)
+            calls = [p.function_call for p in content.parts or [] if p.function_call]
+            words = "".join(p.text or "" for p in content.parts or [] if p.text and not p.thought).strip()
             if words:
                 app.log("ares", words)
             if not calls:
@@ -830,17 +839,139 @@ class Brain:
         app.log("ares", f"Ho guardato {STEP_ROUNDS} schermate e non ho ancora finito: scrivi «continua» se vuoi che vada avanti.")
 
     async def _gen(self, hist, cfg):
+        """Una risposta da Gemini; se Gemini è finito, lento o occupato, dalla riserva gratuita OpenRouter."""
         last = None
-        for model in STEP_MODELS:
-            try:
-                r = await asyncio.wait_for(self.client.aio.models.generate_content(model=model, contents=hist, config=cfg), timeout=90)
-                self.app.model = model
-                return r
-            except Exception as e:
-                last = e
-                if is_key(e):
-                    raise
+        key_or = self.app.cfg.get("openrouter")
+        if self.app.cfg.get("gemini") and time.time() >= getattr(self, "gem_pause", 0):
+            for model in STEP_MODELS:
+                try:
+                    r = await asyncio.wait_for(self.client.aio.models.generate_content(model=model, contents=hist, config=cfg), timeout=90)
+                    self.app.model = model
+                    cand = (r.candidates or [None])[0]
+                    return cand.content if cand else None
+                except Exception as e:
+                    last = e
+                    if is_key(e):
+                        raise
+            if key_or and last is not None and is_quota(last):
+                self.gem_pause = time.time() + 600
+        if key_or:
+            if last is not None:
+                self.app.log("sistema", "Gemini non risponde: uso la riserva OpenRouter.")
+            content, model = await asyncio.to_thread(or_generate, key_or, self.prompt, hist)
+            self.app.model = "OpenRouter " + model
+            return content
         raise last
+
+
+# ---------------------------------------------------------------- riserva gratuita: OpenRouter
+OR_URL = "https://openrouter.ai/api/v1"
+OR_FALLBACK = ["deepseek/deepseek-chat-v3.1:free", "meta-llama/llama-3.3-70b-instruct:free", "qwen/qwen3-235b-a22b:free"]
+_OR_CACHE = {}
+
+
+def or_models():
+    if _OR_CACHE.get("at", 0) > time.time() - 86400:
+        return _OR_CACHE["list"]
+    out = []
+    try:
+        req = urllib.request.Request(OR_URL + "/models", headers={"User-Agent": "AresDesktop"})
+        with urllib.request.urlopen(req, timeout=15) as r:
+            data = json.loads(r.read().decode()).get("data", [])
+        pref = re.compile(r"deepseek|qwen|llama-3\.3|llama-4|gemini|mistral|glm|gpt-oss|kimi", re.I)
+        cands = [m for m in data if m.get("id", "").endswith(":free") and "tools" in (m.get("supported_parameters") or [])
+                 and (m.get("context_length") or 0) >= 32000]
+        cands.sort(key=lambda m: (1 if pref.search(m["id"]) else 0, min(m.get("context_length") or 0, 200000)), reverse=True)
+        out = [(m["id"], "image" in ((m.get("architecture") or {}).get("input_modalities") or [])) for m in cands[:6]]
+    except Exception:
+        pass
+    if out:
+        _OR_CACHE.update(list=out, at=time.time())
+    return out or [(m, False) for m in OR_FALLBACK]
+
+
+def _low(schema):
+    if isinstance(schema, dict):
+        return {k: (str(v).lower() if k == "type" else _low(v)) for k, v in schema.items()}
+    if isinstance(schema, list):
+        return [_low(x) for x in schema]
+    return schema
+
+
+def or_tools():
+    out = []
+    for d in TOOLS:
+        params = _low(d.parameters.model_dump(mode="json", exclude_none=True)) if d.parameters else {"type": "object", "properties": {}}
+        out.append({"type": "function", "function": {"name": d.name, "description": d.description or "", "parameters": params}})
+    return out
+
+
+def to_openai(system, hist, img):
+    msgs, ids = [{"role": "system", "content": system}], []
+    for i, c in enumerate(hist):
+        parts = c.parts or []
+        if c.role == "model":
+            calls = [{"id": p.function_call.id or f"c{i}_{k}", "type": "function",
+                      "function": {"name": p.function_call.name, "arguments": json.dumps(dict(p.function_call.args or {}))}}
+                     for k, p in enumerate(x for x in parts if x.function_call)]
+            ids = list(calls)
+            m = {"role": "assistant", "content": "".join(p.text or "" for p in parts if p.text and not p.thought) or None}
+            if calls:
+                m["tool_calls"] = calls
+            msgs.append(m)
+            continue
+        used = set()
+        for k, p in enumerate(x for x in parts if x.function_response):
+            hit = next((x for x in ids if x["function"]["name"] == p.function_response.name and x["id"] not in used), ids[k] if k < len(ids) else {"id": f"c{k}"})
+            used.add(hit["id"])
+            msgs.append({"role": "tool", "tool_call_id": hit["id"], "content": json.dumps(p.function_response.response, ensure_ascii=False, default=str)})
+        content = []
+        for p in parts:
+            if p.text:
+                content.append({"type": "text", "text": p.text})
+            elif p.inline_data and p.inline_data.data:
+                if img:
+                    content.append({"type": "image_url", "image_url": {"url": f"data:{p.inline_data.mime_type};base64,{base64.b64encode(p.inline_data.data).decode()}"}})
+                else:
+                    content.append({"type": "text", "text": "[schermata non visibile a questo modello: usa l'elenco degli elementi]"})
+        if content:
+            msgs.append({"role": "user", "content": "\n".join(x["text"] for x in content) if all(x["type"] == "text" for x in content) else content})
+    return msgs
+
+
+def or_generate(key, system, hist):
+    last = None
+    for model, img in sorted(or_models(), key=lambda m: not m[1]):  # prima i modelli che vedono le immagini
+        body = {"model": model, "messages": to_openai(system, hist, img), "tools": or_tools(), "temperature": 0.4}
+        req = urllib.request.Request(OR_URL + "/chat/completions", data=json.dumps(body).encode(), method="POST", headers={
+            "Authorization": f"Bearer {key}", "Content-Type": "application/json", "HTTP-Referer": "https://leoragno.github.io/delta/",
+            "X-Title": "Ares Desktop", "User-Agent": "AresDesktop"})
+        try:
+            with urllib.request.urlopen(req, timeout=90) as r:
+                j = json.loads(r.read().decode())
+        except urllib.error.HTTPError as e:
+            if e.code == 401:
+                raise RuntimeError("la chiave di OpenRouter non è valida")
+            last = RuntimeError(f"OpenRouter {e.code}: {e.read().decode(errors='replace')[:200]}")
+            continue
+        except Exception as e:
+            last = e
+            continue
+        if j.get("error"):
+            last = RuntimeError(f"OpenRouter: {j['error'].get('message', '')[:200]}")
+            continue
+        msg = (j.get("choices") or [{}])[0].get("message") or {}
+        parts = []
+        if msg.get("content"):
+            parts.append(types.Part(text=msg["content"] if isinstance(msg["content"], str) else "".join(x.get("text", "") for x in msg["content"])))
+        for t in msg.get("tool_calls") or []:
+            try:
+                args = json.loads(t["function"].get("arguments") or "{}")
+            except Exception:
+                args = {}
+            parts.append(types.Part(function_call=types.FunctionCall(id=t.get("id"), name=t["function"]["name"], args=args)))
+        return types.Content(role="model", parts=parts), model
+    raise last or RuntimeError("nessun modello gratuito disponibile su OpenRouter")
 
 
 def is_quota(e):
@@ -904,7 +1035,7 @@ class App:
         self._build()
         self._listeners()
         threading.Thread(target=self._watch_target, daemon=True).start()
-        if not self.cfg.get("gemini"):
+        if not (self.cfg.get("gemini") or self.cfg.get("openrouter")):
             self.root.after(200, self.setup)
 
     # ---- interfaccia
@@ -945,7 +1076,7 @@ class App:
         save_cfg(self.cfg)
 
     def hide(self, text):
-        return F.nascondi(text, (self.cfg.get("gemini", ""), self.cfg.get("gh", "")))
+        return F.nascondi(text, (self.cfg.get("gemini", ""), self.cfg.get("gh", ""), self.cfg.get("openrouter", "")))
 
     def _watch_target(self):
         if not WIN:
@@ -999,7 +1130,7 @@ class App:
         w.title("Collega Ares Desktop")
         w.attributes("-topmost", True)
         w.configure(bg="#111317", padx=16, pady=14)
-        tk.Label(w, text="In Delta: Impostazioni → Connessioni → «Crea il link di collegamento».\nIncolla qui il link (oppure solo la chiave di Gemini).",
+        tk.Label(w, text="In Delta: Impostazioni → Connessioni → «Crea il link di collegamento».\nIncolla qui il link (oppure la chiave di Gemini o di OpenRouter).",
                  justify="left", fg="#e8eaed", bg="#111317", font=("Segoe UI", 10)).pack(anchor="w")
         e = tk.Entry(w, width=56, bg="#1c1f26", fg="white", insertbackground="white", relief="flat")
         e.pack(fill="x", pady=8, ipady=5)
@@ -1031,7 +1162,7 @@ class App:
     def start(self):
         if self.brain:
             return
-        if not self.cfg.get("gemini"):
+        if not (self.cfg.get("gemini") or self.cfg.get("openrouter")):
             return self.setup()
         self.hold = False
         self.transcript = []

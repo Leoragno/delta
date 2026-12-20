@@ -7,7 +7,7 @@
    Le chiavi restano solo su questo dispositivo (localStorage). */
 (() => {
 'use strict';
-const VERSION = '2026.12.20-2233';
+const VERSION = '2026.12.20-2253';
 window.DELTA_VERSION = VERSION;
 const CFG = 'delta-cfg';
 const cfg = (() => { try { return JSON.parse(localStorage.getItem(CFG)) || {}; } catch { return {}; } })();
@@ -67,7 +67,11 @@ async function gem(path, body, signal) {
     if (tc.signal.aborted) { logErr(path, 'tempo scaduto'); throw err(`Gemini non ha risposto entro ${body ? 75 : 20} secondi`, 'timeout', {status:504}); }
     logErr(path, 'rete: ' + (e?.message || e)); throw err('non riesco a raggiungere Gemini: controlla la connessione', 'offline');
   } finally { clearTimeout(timer); signal?.removeEventListener('abort', onAb); }
-  if (!r.ok) {
+  if (!r.ok) gemFail(path, r, j);
+  return j;
+}
+function gemFail(path, r, j) {
+  {
     const m = j?.error?.message || '';
     logErr(path, r.status + ' ' + m.slice(0, 160));
     const det = j?.error?.details || [];
@@ -77,7 +81,51 @@ async function gem(path, body, signal) {
     if (/API key|API_KEY/i.test(m) && (r.status === 400 || r.status === 403)) throw err('la chiave di Gemini non è valida: controllala in Impostazioni → Connessioni', 'bad_key', {status:r.status, raw:m});
     throw err(`Gemini ha risposto con un errore (${r.status}${m ? ': ' + m.slice(0, 200) : ''})`, 'http', {status:r.status, raw:m});
   }
-  return j;
+}
+/* streaming: il testo compare mentre Gemini lo scrive; il tempo massimo vale tra un pezzo e l'altro */
+async function gemStream(model, body, signal, onText) {
+  const path = `models/${model}:streamGenerateContent`;
+  const tc = new AbortController(), onAb = () => tc.abort(); signal?.addEventListener('abort', onAb);
+  let timer; const arm = ms => { clearTimeout(timer); timer = setTimeout(() => tc.abort(), ms); };
+  arm(75000);
+  const parts = []; let text = '', last = null;
+  try {
+    let r;
+    {
+      r = await fetch(`${GEM}/${path}?alt=sse&key=${encodeURIComponent(cfg.gemini || '')}`, {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(body), signal:tc.signal});
+    }
+    if (!r.ok) gemFail(path, r, await r.json().catch(() => ({})));
+    const rd = r.body.getReader(), dec = new TextDecoder(); let buf = '';
+    for (;;) {
+      const {value, done} = await rd.read();
+      if (done) break;
+      arm(45000);
+      buf += dec.decode(value, {stream:true});
+      let i;
+      while ((i = buf.indexOf('\n\n')) >= 0 || (i = buf.indexOf('\r\n\r\n')) >= 0) {
+        const ev = buf.slice(0, i); buf = buf.slice(i).replace(/^(\r?\n)+/, '');
+        const data = ev.split(/\r?\n/).filter(l => l.startsWith('data:')).map(l => l.slice(5).trim()).join('');
+        if (!data) continue;
+        let j; try { j = JSON.parse(data); } catch { continue; }
+        if (j.error) gemFail(path, {status:j.error.code || 500}, j);
+        last = j;
+        for (const p of j?.candidates?.[0]?.content?.parts || []) {
+          const prev = parts[parts.length - 1];
+          if (p.text != null && !p.thought && !p.functionCall && prev && prev.text != null && !prev.thought && !prev.functionCall) {
+            prev.text += p.text; if (p.thoughtSignature) prev.thoughtSignature = p.thoughtSignature;
+          } else parts.push({...p});
+          if (p.text && !p.thought) { text += p.text; try { onText?.({text}); } catch {} }
+        }
+      }
+    }
+  } catch (e) {
+    if (typeof e.code === 'string') throw e; /* errori già spiegati (limite, chiave…); quelli del browser hanno un codice numerico */
+    if (signal?.aborted) throw e;
+    if (tc.signal.aborted) { logErr(path, 'tempo scaduto'); throw err('Gemini non ha risposto in tempo', 'timeout', {status:504}); }
+    logErr(path, 'rete: ' + (e?.message || e)); throw err('non riesco a raggiungere Gemini: controlla la connessione', 'offline');
+  } finally { clearTimeout(timer); signal?.removeEventListener('abort', onAb); }
+  const cand = last?.candidates?.[0] || {};
+  return {...(last || {}), candidates:[{...cand, content:{role:'model', parts}}]};
 }
 let MODELS = null;
 async function models() {
@@ -106,18 +154,39 @@ function schema(s) {
   return o;
 }
 const shrinkRes = v => { const s = typeof v === 'string' ? v : JSON.stringify(v ?? null); return s.length > 30000 ? s.slice(0, 30000) + '… (troncato)' : s; };
-async function gen(model, contents, extra, signal) {
-  return gem(`models/${model}:generateContent`, {contents, ...extra}, signal);
+const NOTHINK = {}; /* modelli che non accettano il ragionamento ridotto */
+async function gen(model, contents, extra, signal, onText, tier) {
+  let body = {contents, ...extra};
+  /* i modelli recenti «ragionano» a lungo prima di rispondere: per le risposte normali basta poco */
+  if (tier !== 'complex' && /flash/.test(model) && !NOTHINK[model])
+    body = {...body, generationConfig:{...(body.generationConfig || {}), thinkingConfig:{thinkingBudget:0}}};
+  try { return onText ? await gemStream(model, body, signal, onText) : await gem(`models/${model}:generateContent`, body, signal); }
+  catch (e) {
+    if (e.status === 400 && /thinking/i.test(e.raw || '') && !NOTHINK[model]) { NOTHINK[model] = true; return gen(model, contents, extra, signal, onText, tier); }
+    throw e;
+  }
 }
 const GOOD = {}, SLEEP = ms => new Promise(ok => setTimeout(ok, ms));
-async function call(tier, contents, extra, signal) {
+async function call(tier, contents, extra, signal, onText) {
+  if (FORCE_OR || !cfg.gemini || (cfg.openrouter && Date.now() < GEM_PAUSE)) return orCall(contents, extra, signal, onText);
+  try { return await geminiCall(tier, contents, extra, signal, onText); }
+  catch (e) {
+    /* Gemini finito o occupato: per un po' vado dritto sulla riserva invece di riprovare tutti i modelli a ogni passo */
+    if (cfg.openrouter && e.status === 429) GEM_PAUSE = Date.now() + (/oggi/.test(e.message) ? 3600e3 : 60e3);
+    /* Gemini occupato, finito o lento: se c'è la chiave di OpenRouter, provo la riserva gratuita */
+    if (!cfg.openrouter || signal?.aborted || e.code === 'bad_key' || !(e.status === 429 || e.status >= 500 || e.code === 'timeout' || e.code === 'offline')) throw e;
+    try { return await orCall(contents, extra, signal, onText); }
+    catch (x) { if (x.code === 'no_audio') throw e; x.message = `${e.message}; e anche la riserva: ${x.message}`; throw x; }
+  }
+}
+async function geminiCall(tier, contents, extra, signal, onText) {
   /* prova i modelli gratuiti uno dopo l'altro: se uno è occupato, finito o non esiste, passa al successivo */
   const m = await models(), q = tier === 'quick';
   const chain = [...new Set([GOOD[q], ...(q ? [m.lite, m.flash] : [m.flash, m.lite]), 'gemini-2.5-flash', 'gemini-2.5-flash-lite', 'gemini-2.0-flash'].filter(Boolean))];
   let last, wait = 0, daily = true;
   for (let round = 0; round < 2; round++) {
     for (const model of chain) {
-      try { const j = await gen(model, contents, extra, signal); GOOD[q] = model; window.DELTA_MODEL = model; return j; }
+      try { const j = await gen(model, contents, extra, signal, onText, tier); GOOD[q] = model; window.DELTA_MODEL = model; return j; }
       catch (e) {
         if (signal?.aborted || e.code === 'bad_key' || (e.code === 'offline' && (navigator.onLine === false || document.hidden))) throw e;
         if (e.code === 'offline') { last = e; continue; } /* rete caduta un attimo: provo subito il modello dopo */
@@ -126,10 +195,101 @@ async function call(tier, contents, extra, signal) {
       }
     }
     /* tutti occupati: aspetto quanto chiede Google (max 20 s) e riprovo una volta */
-    if (round === 0 && last?.status === 429 && !last.daily) await SLEEP(Math.min(Math.max(wait, 4), 20) * 1000); else break;
+    if (round === 0 && last?.status === 429 && !last.daily && !cfg.openrouter) await SLEEP(Math.min(Math.max(wait, 4), 20) * 1000); else break;
   }
   if (last && last.status === 429 && daily) last.message = 'limite gratuito di Gemini finito per oggi su tutti i modelli: riparte domani (alle 9 circa, ora italiana)';
   throw last;
+}
+/* ---------- riserva gratuita: OpenRouter (solo modelli gratuiti «:free») ---------- */
+const OR = 'https://openrouter.ai/api/v1';
+let FORCE_OR = false, ORM = null, GEM_PAUSE = 0;
+const OR_FALLBACK = ['deepseek/deepseek-chat-v3.1:free', 'meta-llama/llama-3.3-70b-instruct:free', 'qwen/qwen3-235b-a22b:free', 'mistralai/mistral-small-3.2-24b-instruct:free'];
+async function orModels() {
+  if (ORM) return ORM;
+  try { const c = JSON.parse(localStorage.getItem('delta-ormodels')); if (c && Date.now() - c.at < 864e5) return ORM = c; } catch {}
+  let list = [];
+  try {
+    const r = await fetch(OR + '/models', {signal:AbortSignal.timeout?.(15000)});
+    const d = (await r.json()).data || [];
+    const pref = /deepseek|qwen|llama-3\.3|llama-4|gemini|mistral|glm|gpt-oss|kimi/i;
+    list = d.filter(m => /:free$/.test(m.id) && (m.supported_parameters || []).includes('tools') && (m.context_length || 0) >= 32000)
+      .map(m => ({id:m.id, img:(m.architecture?.input_modalities || []).includes('image'), s:(pref.test(m.id) ? 1e7 : 0) + Math.min(m.context_length || 0, 2e5)}))
+      .sort((a, b) => b.s - a.s).slice(0, 6).map(({id, img}) => ({id, img}));
+  } catch {}
+  ORM = {list:list.length ? list : OR_FALLBACK.map(id => ({id, img:false})), at:Date.now()};
+  if (list.length) localStorage.setItem('delta-ormodels', JSON.stringify(ORM));
+  return ORM;
+}
+const lowSchema = s => !s || typeof s !== 'object' ? s : Object.fromEntries(Object.entries(s).map(([k, v]) => [k, k === 'type' ? String(v).toLowerCase() : k === 'properties' ? Object.fromEntries(Object.entries(v).map(([a, b]) => [a, lowSchema(b)])) : k === 'items' ? lowSchema(v) : v]));
+function toOpenAI(contents, extra, img) {
+  const msgs = [], ids = [];
+  contents.forEach((c, i) => {
+    const ps = c.parts || [];
+    if (c.role === 'model') {
+      const calls = ps.filter(p => p.functionCall).map((p, k) => ({id:p.functionCall.id || `c${i}_${k}`, type:'function', function:{name:p.functionCall.name, arguments:JSON.stringify(p.functionCall.args || {})}}));
+      ids.length = 0; ids.push(...calls);
+      msgs.push({role:'assistant', content:ps.filter(p => p.text && !p.thought).map(p => p.text).join('') || null, ...(calls.length ? {tool_calls:calls} : {})});
+      return;
+    }
+    const resp = ps.filter(p => p.functionResponse);
+    resp.forEach((p, k) => {
+      const hit = ids.find(x => x.function.name === p.functionResponse.name && !x.used) || ids[k] || {id:'c' + k};
+      hit.used = true;
+      msgs.push({role:'tool', tool_call_id:hit.id, content:JSON.stringify(p.functionResponse.response ?? null)});
+    });
+    const rest = ps.filter(p => !p.functionResponse);
+    if (!rest.length) return;
+    if (rest.some(p => p.inlineData && /^audio/.test(p.inlineData.mimeType))) throw err('la riserva non sente i vocali', 'no_audio');
+    const content = [];
+    for (const p of rest) {
+      if (p.text) content.push({type:'text', text:p.text});
+      else if (p.inlineData) content.push(img ? {type:'image_url', image_url:{url:`data:${p.inlineData.mimeType};base64,${p.inlineData.data}`}} : {type:'text', text:'[foto allegata: il modello di riserva non vede le immagini]'});
+    }
+    msgs.push({role:'user', content:content.every(x => x.type === 'text') ? content.map(x => x.text).join('\n') : content});
+  });
+  const body = {messages:msgs, temperature:extra?.generationConfig?.temperature ?? 0.7};
+  const decl = extra?.tools?.[0]?.functionDeclarations || [];
+  if (decl.length) body.tools = decl.map(d => ({type:'function', function:{name:d.name, description:d.description || '', parameters:lowSchema(d.parameters) || {type:'object', properties:{}}}}));
+  return body;
+}
+function fromOpenAI(j) {
+  const m = j?.choices?.[0]?.message || {};
+  const parts = [];
+  if (m.content) parts.push({text:typeof m.content === 'string' ? m.content : m.content.map(x => x.text || '').join('')});
+  for (const t of m.tool_calls || []) { let args = {}; try { args = JSON.parse(t.function?.arguments || '{}'); } catch {} parts.push({functionCall:{name:t.function?.name, args, id:t.id}}); }
+  return {candidates:[{content:{role:'model', parts}, finishReason:j?.choices?.[0]?.finish_reason}]};
+}
+async function orCall(contents, extra, signal, onText) {
+  if (!cfg.openrouter) throw err('manca la chiave di OpenRouter', 'bad_key');
+  const {list} = await orModels();
+  const needImg = contents.some(c => (c.parts || []).some(p => p.inlineData && /^image/.test(p.inlineData.mimeType)));
+  const chain = [...list.filter(m => !needImg || m.img), ...list.filter(m => needImg && !m.img)];
+  let last;
+  for (const m of chain) {
+    const body = {...toOpenAI(contents, extra, m.img), model:m.id};
+    const tc = new AbortController(), onAb = () => tc.abort(); signal?.addEventListener('abort', onAb);
+    const timer = setTimeout(() => tc.abort(), 90000);
+    try {
+      const r = await fetch(OR + '/chat/completions', {method:'POST', signal:tc.signal, headers:{'Content-Type':'application/json', Authorization:'Bearer ' + cfg.openrouter, 'HTTP-Referer':location.origin, 'X-Title':'Delta'}, body:JSON.stringify(body)});
+      const j = await r.json().catch(() => ({}));
+      const msg = j?.error?.message || '';
+      if (!r.ok || j.error) {
+        logErr('openrouter/' + m.id, (r.status || j.error?.code) + ' ' + msg.slice(0, 160));
+        if (r.status === 401) throw err('la chiave di OpenRouter non è valida: controllala in Impostazioni → Connessioni', 'bad_key', {status:401});
+        last = err(r.status === 429 ? 'limite gratuito di OpenRouter raggiunto (50 richieste al giorno senza credito)' : `OpenRouter: ${msg || r.status}`, r.status === 429 ? 'rate_limited' : 'http', {status:r.status || 500});
+        continue;
+      }
+      const out = fromOpenAI(j);
+      const t = textOf(out.candidates[0]); if (t) try { onText?.({text:t}); } catch {}
+      window.DELTA_MODEL = 'OpenRouter ' + m.id;
+      return out;
+    } catch (e) {
+      if (e.code === 'bad_key' || signal?.aborted) throw e;
+      logErr('openrouter/' + m.id, tc.signal.aborted ? 'tempo scaduto' : 'rete: ' + (e?.message || e));
+      last = err(tc.signal.aborted ? 'OpenRouter non ha risposto in tempo' : 'non riesco a raggiungere OpenRouter', tc.signal.aborted ? 'timeout' : 'offline', {status:504});
+    } finally { clearTimeout(timer); signal?.removeEventListener('abort', onAb); }
+  }
+  throw last || err('nessun modello gratuito disponibile su OpenRouter', 'http');
 }
 const textOf = c => (c?.content?.parts || []).filter(p => p.text && !p.thought).map(p => p.text).join('');
 function blocked(j) {
@@ -150,9 +310,9 @@ async function sample(prompt, opts = {}) {
   })}];
   for (let step = 0; step < 10; step++) {
     let j;
-    try { j = await call(opts.modelTier, contents, extra, opts.signal); }
+    try { j = await call(opts.modelTier, contents, extra, opts.signal, opts.onText); }
     catch (e) {
-      if (step === 0 && extra.tools && e.status === 400) { console.warn('Gemini rifiuta gli strumenti:', e.raw); delete extra.tools; j = await call(opts.modelTier, contents, extra, opts.signal); }
+      if (step === 0 && extra.tools && e.status === 400) { console.warn('Gemini rifiuta gli strumenti:', e.raw); delete extra.tools; j = await call(opts.modelTier, contents, extra, opts.signal, opts.onText); }
       else throw e;
     }
     const cand = j?.candidates?.[0];
@@ -380,13 +540,13 @@ const dictation = SR ? (() => {
     const cur = repo();
     const ask = `Collegare Delta con le chiavi di questo link?\n\nSecond brain: ${d.repo}${cur && cur !== d.repo ? `\n(ATTENZIONE: ora sei collegato a ${cur}. Se il link non l'hai creato tu, premi Annulla.)` : ''}`;
     if (d.gemini && d.gh && /^[\w.-]+\/[\w.-]+$/.test(d.repo || '') && confirm(ask)) {
-      Object.assign(cfg, {gemini:d.gemini, gh:d.gh, gclient:d.gclient || ''}); saveCfg();
+      Object.assign(cfg, {gemini:d.gemini, gh:d.gh, gclient:d.gclient || '', openrouter:d.openrouter || cfg.openrouter || ''}); saveCfg();
       localStorage.setItem('ares-repo', JSON.stringify(d.repo)); localStorage.removeItem('ares-brain');
     }
   } catch {}
   history.replaceState(null, '', location.pathname + location.search);
 })();
-const ready = () => !!(cfg.gemini && cfg.gh && repo());
+const ready = () => !!((cfg.gemini || cfg.openrouter) && cfg.gh && repo());
 const css = `#dset{position:fixed;inset:0;z-index:999;display:grid;place-items:center;background:var(--bg,#000);color:var(--ink,#fff);overflow:auto;padding:max(20px,env(safe-area-inset-top)) 16px max(20px,env(safe-area-inset-bottom));font:16px/1.4 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif}
 #dset form{width:min(480px,100%);display:flex;flex-direction:column;gap:14px}
 #dset h2{margin:0;font-size:26px;letter-spacing:-.02em}#dset p{margin:0;color:var(--ink2,#999);font-size:14.5px}
@@ -411,7 +571,11 @@ function setup(first) {
   <p>Delta usa servizi gratuiti. Le chiavi restano solo su questo dispositivo.</p>
   <fieldset><legend>1 · AI gratuita (Google Gemini)</legend>
    <ol><li>Apri <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">aistudio.google.com/apikey</a> e accedi con Google</li><li>Tocca <b>Create API key</b> e copiala qui</li></ol>
-   <input name="gemini" placeholder="Chiave Gemini (inizia con AIza…)" value="${v('gemini')}" spellcheck="false"></fieldset>
+   <input name="gemini" placeholder="Chiave Gemini (inizia con AIza…)" value="${v('gemini')}" spellcheck="false">
+   <details ${cfg.openrouter ? 'open' : ''} style="margin-top:10px"><summary style="font-size:14.5px">Riserva gratuita: OpenRouter (consigliata)</summary>
+   <p style="margin-top:6px">Quando Gemini è lento o finisce il limite, Delta passa da sola ai modelli gratuiti di OpenRouter (circa 50 richieste al giorno, senza carta).</p>
+   <ol><li>Apri <a href="https://openrouter.ai/settings/keys" target="_blank" rel="noopener">openrouter.ai/settings/keys</a> e accedi (anche con Google)</li><li>Tocca <b>Create API key</b>, nome «Delta», limite di credito <b>0</b>, e copia la chiave (inizia con <b>sk-or-</b>)</li></ol>
+   <input name="openrouter" placeholder="Chiave OpenRouter (sk-or-…), facoltativa" value="${v('openrouter')}" spellcheck="false"></details></fieldset>
   <fieldset><legend>2 · Second brain (GitHub)</legend>
    <input name="repo" placeholder="proprietario/second-brain" value="${repo().replace(/"/g, '&quot;')}" spellcheck="false">
    <p><b>Dal telefono (facile):</b> apri <a href="https://github.com/settings/tokens/new?scopes=repo&description=Delta" target="_blank" rel="noopener">questo link</a>: è già tutto compilato. In <b>Expiration</b> scegli <b>No expiration</b> (così non scade mai), scorri in fondo, tocca <b>Generate token</b> e copia il codice che inizia con <b>ghp_</b>.</p>
@@ -422,7 +586,7 @@ function setup(first) {
    <input name="gclient" placeholder="Client ID (…apps.googleusercontent.com)" value="${v('gclient')}" spellcheck="false">
    ${cfg.gclient ? `<button type="button" class="sec" data-g>${gTok() ? 'Google collegato ✓ (ricollega)' : 'Collega Google'}</button>` : ''}
   </fieldset></details>
-  ${first || !cfg.gemini ? '' : '<fieldset><legend>Controllo dell\'AI</legend><p>Se gli agenti vanno in errore, tocca qui: provo Gemini e ti dico cosa non va.</p><button type="button" class="sec" data-test>Prova l\'AI</button></fieldset>'}
+  ${first || !(cfg.gemini || cfg.openrouter) ? '' : '<fieldset><legend>Controllo dell\'AI</legend><p>Se gli agenti vanno in errore, tocca qui: provo Gemini e ti dico cosa non va.</p><button type="button" class="sec" data-test>Prova l\'AI</button></fieldset>'}
   ${first ? '' : '<fieldset><legend>Ares sul PC (Windows)</legend><p>Ares Desktop vede lo schermo, ti ascolta e usa mouse e tastiera per te. Scaricalo sul PC, aprilo e incolla il link di collegamento qui sotto.</p><a class="sec" style="display:block;text-align:center;text-decoration:none" href="https://github.com/Leoragno/delta/releases/download/ares-desktop/AresDesktop.exe" target="_blank" rel="noopener">Scarica Ares Desktop</a></fieldset>'}
   ${first || !cfg.gh ? '' : '<fieldset><legend>Collega un altro dispositivo</legend><p>Crea un link che collega il PC (o un altro telefono) senza riscrivere niente. Contiene le tue chiavi: mandalo solo a te stesso e non condividerlo.</p><button type="button" class="sec" data-share>Crea il link di collegamento</button></fieldset>'}
   <div class="msg" role="status"></div>
@@ -441,12 +605,19 @@ function setup(first) {
       let used = false;
       const r2 = await sample('Usa lo strumento ora e poi rispondi con una parola.', {tools:[{name:'ora_attuale', description:'Restituisce l\'ora attuale', inputSchema:{type:'object', properties:{fuso:{type:'string', description:'Fuso orario'}}}, execute:async () => { used = true; return new Date().toISOString(); }}]});
       out.push(used ? 'Strumenti: ✓' : 'Strumenti: il modello non li ha usati (' + (r2.text || '').slice(0, 40) + ')');
+      if (cfg.openrouter) {
+        msg(out.join(' · ') + ' · provo la riserva OpenRouter…');
+        FORCE_OR = true; ORM = null; localStorage.removeItem('delta-ormodels');
+        try { await sample('Rispondi solo con la parola: ok', {modelTier:'default'}); out.push(`Riserva: ✓ (${window.DELTA_MODEL})`); }
+        catch (y) { out.push('Riserva: ' + y.message); }
+        finally { FORCE_OR = false; }
+      }
       const le = lastErrs(3); msg(out.join(' · ') + '. L\'AI funziona.' + (le.length ? '\n\nErrori recenti:\n' + le.join('\n') : ''), 'ok');
     } catch (x) { out.push('Errore: ' + (x.message || x) + (x.raw && !String(x.message).includes(x.raw.slice(0, 40)) ? ' — ' + x.raw.slice(0, 200) : '')); const le = lastErrs(); msg(out.join(' · ') + (le.length ? '\n\nUltimi errori:\n' + le.join('\n') : ''), 'bad'); }
     finally { b.disabled = false; }
   });
   el.querySelector('[data-share]')?.addEventListener('click', async () => {
-    const link = location.origin + location.pathname + '#collega=' + b64url(JSON.stringify({gemini:cfg.gemini, gh:cfg.gh, repo:repo(), gclient:cfg.gclient || ''}));
+    const link = location.origin + location.pathname + '#collega=' + b64url(JSON.stringify({gemini:cfg.gemini, gh:cfg.gh, repo:repo(), gclient:cfg.gclient || '', openrouter:cfg.openrouter || ''}));
     try { if (navigator.share) { await navigator.share({title:'Collega Delta', url:link}); return msg('Aprilo sull\'altro dispositivo: si collega da solo.', 'ok'); } } catch (x) { if (x?.name === 'AbortError') return; }
     try { await navigator.clipboard.writeText(link); msg('Link copiato: aprilo sull\'altro dispositivo e si collega da solo.', 'ok'); } catch { prompt('Copia questo link e aprilo sull\'altro dispositivo:', link); }
   });
@@ -454,14 +625,20 @@ function setup(first) {
   f.addEventListener('submit', async e => {
     e.preventDefault();
     const d = Object.fromEntries(new FormData(f)); for (const k in d) d[k] = String(d[k]).trim();
-    if (!d.gemini) return msg('Manca la chiave di Gemini.', 'bad');
+    if (!d.gemini && !d.openrouter) return msg('Manca la chiave di Gemini.', 'bad');
+    if (d.openrouter && !/^sk-or-/.test(d.openrouter)) return msg('La chiave di OpenRouter inizia con sk-or-: ricopiala per intero.', 'bad');
     d.repo = d.repo.replace(/^https?:\/\/(www\.)?github\.com\//i, '').replace(/\.git$/, '').replace(/\/+$/, '').split('/').slice(0, 2).join('/');
     d.gh = d.gh.replace(/\s+/g, '');
     if (!/^[\w.-]+\/[\w.-]+$/.test(d.repo)) return msg('Scrivi il repository come proprietario/nome.', 'bad');
     if (!d.gh) return msg('Manca il token di GitHub.', 'bad');
-    const old = {...cfg}; Object.assign(cfg, {gemini:d.gemini, gh:d.gh, gclient:d.gclient || ''});
+    const old = {...cfg}; Object.assign(cfg, {gemini:d.gemini, gh:d.gh, gclient:d.gclient || '', openrouter:d.openrouter || ''});
     try {
-      msg('Provo Gemini…'); MODELS = null; localStorage.removeItem('delta-models'); await gem('models?pageSize=5');
+      if (d.gemini) { msg('Provo Gemini…'); MODELS = null; localStorage.removeItem('delta-models'); await gem('models?pageSize=5'); }
+      if (d.openrouter) {
+        msg('Provo OpenRouter…');
+        let r; try { r = await fetch(OR + '/key', {headers:{Authorization:'Bearer ' + d.openrouter}}); } catch { throw err('Non riesco a raggiungere OpenRouter: controlla la connessione.'); }
+        if (r.status === 401) throw err('La chiave di OpenRouter non è valida: ricopiala per intero (inizia con sk-or-).');
+      }
       msg('Provo GitHub…'); const [o, r] = d.repo.split('/');
       let me;
       try { me = await gh('/user'); } catch (x) { throw x.status === 401 ? err('Il token di GitHub non è valido: ricopialo per intero (inizia con ghp_ o github_pat_).') : x; }
@@ -479,7 +656,7 @@ window.deltaSetup = () => setup(false);
 window.deltaGoogle = googleLogin;
 
 /* ---------- l'interfaccia che l'app si aspetta ---------- */
-const svc = {sample:() => cfg.gemini ? sample : null, mcp:() => cfg.gh ? mcp : null, db:() => db, user:() => ({id:async () => 'local'}), tts:() => tts, dictation:() => dictation};
+const svc = {sample:() => (cfg.gemini || cfg.openrouter) ? sample : null, mcp:() => cfg.gh ? mcp : null, db:() => db, user:() => ({id:async () => 'local'}), tts:() => tts, dictation:() => dictation};
 if (ready()) window.claude = {use:async name => svc[name]?.() || null};
 else addEventListener('DOMContentLoaded', () => setup(true));
 

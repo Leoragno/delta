@@ -20,6 +20,7 @@ Ares che vede lo schermo, ti ascolta, ti risponde a voce e usa mouse e tastiera 
 - A fine sessione salva un riassunto in `00-Inbox/desktop/` del second brain.
 
 ## Modalità
+- **Riserva OpenRouter** (facoltativa): se nel link di Delta c'è la chiave di OpenRouter, quando Gemini finisce il limite Ares Desktop passa ai modelli gratuiti di OpenRouter in modalità passo passo.
 - **In diretta** (Gemini Live): schermo in streaming e voce. Serve un modello Live disponibile per la tua chiave.
 - **Passo passo**: se la diretta non c'è, Ares lavora a schermate e solo a testo.
 
