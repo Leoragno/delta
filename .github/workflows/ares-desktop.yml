@@ -26,7 +26,7 @@ jobs:
       - name: Prova veloce
         run: python -c "import ast,sys; ast.parse(open('desktop/ares_desktop.py',encoding='utf-8').read())"
       - name: Crea AresDesktop.exe
-        run: pyinstaller --onefile --noconsole --name AresDesktop --icon desktop/ares.ico --collect-submodules pynput desktop/ares_desktop.py
+        run: pyinstaller --onefile --noconsole --name AresDesktop --icon desktop/ares.ico --collect-submodules pynput --collect-all uiautomation --collect-submodules comtypes --paths desktop desktop/ares_desktop.py
       - name: Prova l'eseguibile su Windows
         shell: pwsh
         run: |

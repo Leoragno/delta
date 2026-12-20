@@ -49,6 +49,8 @@ except Exception:  # senza scheda audio funziona lo stesso, solo testo
 from google import genai
 from google.genai import types
 
+import finestre as F
+
 APPDIR = os.path.join(os.environ.get("APPDATA") or os.path.expanduser("~/.config"), "AresDesktop")
 CFG_FILE = os.path.join(APPDIR, "config.json")
 MIC_RATE, OUT_RATE = 16000, 24000
@@ -239,8 +241,13 @@ TOOLS = [
         "tasto": (T.STRING, "sinistro (predefinito), destro o centrale"),
         "doppio": (T.BOOLEAN, "true per il doppio clic"), "cosa": (T.STRING, "cosa stai cliccando, in 3-6 parole"),
         "rischiosa": RISK}, ["x", "y", "cosa"]),
-    decl("scrivi", "Scrive del testo dove c'è il cursore.", {
-        "testo": (T.STRING, "il testo da scrivere"), "rischiosa": RISK}, ["testo"]),
+    decl("elementi", "Elenca per nome i pulsanti, i link e i campi della finestra su cui lavori, numerati. È il modo più preciso: usalo prima di cliccare."),
+    decl("clicca_elemento", "Clicca un elemento dell'ultimo elenco, per numero.", {
+        "numero": (T.INTEGER, "il numero #n dell'elenco"), "doppio": (T.BOOLEAN, "doppio clic"), "destro": (T.BOOLEAN, "clic destro"),
+        "rischiosa": RISK}, ["numero"]),
+    decl("scrivi", "Scrive del testo. Con «numero» prima clicca quel campo dell'elenco, altrimenti scrive dove c'è il cursore.", {
+        "testo": (T.STRING, "il testo da scrivere"), "numero": (T.INTEGER, "campo dell'elenco in cui scrivere (facoltativo)"),
+        "rischiosa": RISK}, ["testo"]),
     decl("tasti", "Preme un tasto o una combinazione, es. 'invio', 'ctrl+c', 'alt+tab', 'win', 'ctrl+shift+esc'.", {
         "combinazione": (T.STRING, "tasti separati da +"), "rischiosa": RISK}, ["combinazione"]),
     decl("scorri", "Scorre la pagina nel punto indicato.", {
@@ -289,6 +296,9 @@ def parse_keys(combo):
     return out
 
 
+ACTIONS = ("clic", "clicca_elemento", "scrivi", "tasti", "scorri", "trascina", "apri")
+
+
 class Hands:
     """Mouse e tastiera, con i freni: conferma per le azioni rischiose e stop se Leonardo riprende il mouse."""
 
@@ -298,6 +308,8 @@ class Hands:
         self.k = keyboard.Controller()
         self.acting_until = 0.0
         self.expected = None
+        self.shown = []  # l'ultimo elenco di elementi mostrato ad Ares
+        self.shown_hwnd = 0
 
     def _move(self, x, y):
         self.acting_until = time.time() + 0.6
@@ -307,16 +319,41 @@ class Hands:
 
     def run(self, name, a):
         app = self.app
-        if name in ("clic", "scrivi", "tasti", "scorri", "trascina", "apri"):
+        if name in ACTIONS:
             if app.hold:
                 return "Leonardo ha ripreso il controllo: non fare altre azioni, chiedigli come vuole proseguire."
             if a.get("rischiosa"):
-                what = {"clic": f"cliccare «{a.get('cosa', '')}»", "scrivi": f"scrivere «{str(a.get('testo', ''))[:120]}»",
+                el = self.shown[int(a["numero"]) - 1] if name == "clicca_elemento" and 1 <= int(a.get("numero") or 0) <= len(self.shown) else None
+                what = {"clic": f"cliccare «{a.get('cosa', '')}»", "clicca_elemento": f"cliccare «{el['nome'] if el else '?'}»", "scrivi": f"scrivere «{str(a.get('testo', ''))[:120]}»",
                         "tasti": f"premere {a.get('combinazione')}"}.get(name, name)
                 if not app.confirm(f"Ares vuole {what}.\n\nQuesta azione invia, cancella o non si può annullare. Procedo?"):
                     return "Leonardo NON ha approvato: non farlo. Chiedigli cosa preferisce."
+            if name == "scrivi" and F.sembra_segreto(str(a.get("testo", ""))):
+                return "Rifiutato: il testo sembra una password, un codice o un numero di carta. Chiedi a Leonardo di scriverlo lui."
             app.set_status("Agisco…")
+            if name != "apri":
+                F.porta_avanti(app.target)
         sc = app.screen
+        if name == "elementi":
+            hwnd = app.target
+            els = F.elementi(hwnd)
+            txt = F.testi(hwnd) if len(els) < 60 else []
+            self.shown, self.shown_hwnd = els, hwnd
+            return f"Finestra: «{F.titolo(hwnd)}»\n" + F.elenco_testuale(els, txt)
+        if name == "clicca_elemento" or (name == "scrivi" and a.get("numero")):
+            n = int(a.get("numero") or 0)
+            if not 1 <= n <= len(self.shown):
+                return f"Non c'è l'elemento #{n}: chiama «elementi» per l'elenco aggiornato."
+            el = self.shown[n - 1]
+            if name == "scrivi" and el["password"]:
+                return "Rifiutato: è un campo password. Chiedi a Leonardo di scriverla lui."
+            self._move(el["x"], el["y"])
+            self.acting_until = time.time() + 0.6
+            btn = mouse.Button.right if a.get("destro") else mouse.Button.left
+            self.m.click(btn, 2 if a.get("doppio") else 1)
+            if name == "clicca_elemento":
+                return f"cliccato «{el['nome']}»"
+            time.sleep(0.2)
         if name == "clic":
             x, y = sc.to_px(a["x"], a["y"])
             self._move(x, y)
@@ -380,7 +417,7 @@ class Hands:
             if not app.vault.ok:
                 return "second brain non collegato"
             t = app.vault.read(clean_path(a["percorso"]))
-            return "non trovato" if t is None else t[:20000]
+            return "non trovato" if t is None else app.hide(t[:20000])
         if name == "vault_annota":
             if not app.vault.ok:
                 return "second brain non collegato"
@@ -395,7 +432,9 @@ RULES = """Sei Ares, il braccio destro di Leonardo, e ora lavori sul suo PC Wind
 Parli in italiano, in modo breve e diretto, come un collega che lavora accanto a lui.
 
 Come vedi e agisci:
-- Ricevi immagini dello schermo. Le coordinate degli strumenti vanno da 0 a 1000 sull'immagine (0,0 in alto a sinistra; 1000,1000 in basso a destra).
+- Per agire su una finestra usa prima «elementi»: ti dà i pulsanti, i link e i campi per nome, numerati. Poi «clicca_elemento» e «scrivi» con il numero. È molto più preciso delle coordinate.
+- Usa «clic» a coordinate solo per icone o immagini senza nome. Le coordinate vanno da 0 a 1000 sull'immagine dello schermo (0,0 in alto a sinistra).
+- Scrivi testi e numeri con «scrivi», invece di cliccare i tasti uno per uno. Dopo un'azione che apre una nuova finestra o pagina, richiama «elementi».
 - Dopo ogni azione guarda la nuova schermata e controlla che sia andata bene prima di proseguire. Se non è andata, riprova in un altro modo.
 - Di' in poche parole cosa stai per fare, poi fallo. Non descrivere lo schermo se non te lo chiede.
 - Se Leonardo vuole imparare («fammi vedere», «guidami»), non agire: usa «evidenzia» per mostrargli dove cliccare e spiega a voce.
@@ -515,6 +554,8 @@ def pick_live_model(client):
     return names + [n for n in ("gemini-2.5-flash-native-audio-latest", "gemini-live-2.5-flash-preview", "gemini-2.0-flash-live-001") if n not in names]
 
 
+STEP_ROUNDS = 8  # schermate per richiesta, poi chiede se continuare (come Open Ultron)
+IDLE_STOP = 300  # la sessione in diretta si chiude dopo 5 minuti senza che Leonardo parli o scriva
 STEP_MODELS = ["gemini-flash-latest", "gemini-2.5-flash", "gemini-flash-lite-latest", "gemini-2.5-flash-lite"]
 
 
@@ -625,7 +666,7 @@ class Brain:
             app.log("sistema", f"Microfono non disponibile ({e}): scrivimi.")
 
     async def _run_live(self, session):
-        tasks = [asyncio.create_task(c) for c in (self._send_mic(session), self._send_screen(session), self._send_texts(session), self._receive(session))]
+        tasks = [asyncio.create_task(c) for c in (self._send_mic(session), self._send_screen(session), self._send_texts(session), self._receive(session), self._idle())]
         stop_t = asyncio.create_task(self.stopper.wait())
         done, _ = await asyncio.wait(tasks + [stop_t], return_when=asyncio.FIRST_COMPLETED)
         for t in tasks + [stop_t]:
@@ -633,6 +674,14 @@ class Brain:
         for t in done:
             if t is not stop_t and t.exception():
                 raise t.exception()
+
+    async def _idle(self):
+        while True:
+            await asyncio.sleep(10)
+            if time.time() - self.app.last_user > IDLE_STOP and time.time() > self.app.hands.acting_until + IDLE_STOP:
+                self.app.log("sistema", "Nessuna richiesta da 5 minuti: chiudo la sessione per non consumare la quota e non guardare lo schermo inutilmente.")
+                self.stopper.set()
+                return
 
     async def _send_mic(self, session):
         q = getattr(self, "mic_q", None)
@@ -674,6 +723,7 @@ class Brain:
                         app.audio.flush()
                     if sc.input_transcription and sc.input_transcription.text:
                         heard.append(sc.input_transcription.text)
+                        app.last_user = time.time()
                         if app.hold:
                             app.hold = False  # Leonardo ha dato nuove istruzioni: Ares può tornare ad agire
                     if sc.model_turn:
@@ -711,11 +761,11 @@ class Brain:
         app = self.app
         app.log("azione", describe(name, args))
         try:
-            r = await asyncio.to_thread(app.hands.run, name, args)
+            r = app.hide(str(await asyncio.to_thread(app.hands.run, name, args)))
         except Exception as e:
             r = f"errore: {e}"
             app.log("errore", r)
-        if name in ("clic", "scrivi", "tasti", "scorri", "trascina", "apri"):
+        if name in ACTIONS:
             await asyncio.sleep(0.4)
         return r
 
@@ -742,7 +792,7 @@ class Brain:
         hist.append(types.Content(role="user", parts=[types.Part(text=text)]))
         cfg = types.GenerateContentConfig(system_instruction=self.prompt, tools=[types.Tool(function_declarations=TOOLS)],
                                           automatic_function_calling=types.AutomaticFunctionCallingConfig(disable=True))
-        for step in range(30):
+        for step in range(STEP_ROUNDS):
             if self.stopper.is_set():
                 return
             app.set_status(f"Guardo lo schermo… (passo {step + 1})")
@@ -751,7 +801,13 @@ class Brain:
                 for i, p in enumerate(c.parts):
                     if p.inline_data and p.inline_data.mime_type == "image/jpeg":
                         c.parts[i] = types.Part(text="[schermata precedente]")
-            hist.append(types.Content(role="user", parts=[types.Part(text="Schermo adesso:"), types.Part.from_bytes(data=jpg, mime_type="image/jpeg")]))
+            els = await asyncio.to_thread(app.hands.run, "elementi", {})
+            for c in hist:  # anche gli elenchi vecchi diventano una nota: conta solo quello attuale
+                for i, p in enumerate(c.parts):
+                    if p.text and p.text.startswith("Elementi adesso"):
+                        c.parts[i] = types.Part(text="[elenco precedente]")
+            hist.append(types.Content(role="user", parts=[types.Part(text="Elementi adesso (usa «clicca_elemento» con il numero):\n" + app.hide(els)),
+                                                          types.Part(text="Schermo adesso:"), types.Part.from_bytes(data=jpg, mime_type="image/jpeg")]))
             resp = await self._gen(hist, cfg)
             cand = (resp.candidates or [None])[0]
             if not cand or not cand.content:
@@ -771,7 +827,7 @@ class Brain:
                 r = await self._tool(fc.name, dict(fc.args or {}))
                 parts.append(types.Part(function_response=types.FunctionResponse(id=fc.id, name=fc.name, response={"risultato": r})))
             hist.append(types.Content(role="user", parts=parts))
-        app.log("sistema", "Mi fermo dopo 30 passi: dimmi se devo continuare.")
+        app.log("ares", f"Ho guardato {STEP_ROUNDS} schermate e non ho ancora finito: scrivi «continua» se vuoi che vada avanti.")
 
     async def _gen(self, hist, cfg):
         last = None
@@ -837,6 +893,8 @@ class App:
         self.hold = False
         self.brain = None
         self.model = ""
+        self.target = 0  # la finestra su cui Ares lavora (l'ultima usata che non sia Ares)
+        self.last_user = time.time()
         self.transcript = []
         self.screen = Screen()
         self.overlay = Overlay(self.root)
@@ -845,6 +903,7 @@ class App:
         self.vault = Vault(self.cfg.get("gh", ""), self.cfg.get("repo", ""))
         self._build()
         self._listeners()
+        threading.Thread(target=self._watch_target, daemon=True).start()
         if not self.cfg.get("gemini"):
             self.root.after(200, self.setup)
 
@@ -884,6 +943,22 @@ class App:
     def _save_opts(self):
         self.cfg["headset"] = bool(self.headset.get())
         save_cfg(self.cfg)
+
+    def hide(self, text):
+        return F.nascondi(text, (self.cfg.get("gemini", ""), self.cfg.get("gh", "")))
+
+    def _watch_target(self):
+        if not WIN:
+            return
+        u = ctypes.windll.user32
+        me = os.getpid()
+        while True:
+            h = u.GetForegroundWindow()
+            pid = ctypes.c_ulong()
+            u.GetWindowThreadProcessId(h, ctypes.byref(pid))
+            if h and pid.value != me and F.titolo(h):
+                self.target = h
+            time.sleep(0.3)
 
     def ui(self, fn):
         self.root.after(0, fn)
@@ -960,6 +1035,7 @@ class App:
             return self.setup()
         self.hold = False
         self.transcript = []
+        self.last_user = time.time()
         self.brain = Brain(self)
         self.brain.start()
         self.go.config(text="Ferma (Ctrl+Alt+A)")
@@ -992,6 +1068,12 @@ class App:
         self.entry.delete(0, "end")
         self.log("tu", t)
         self.hold = False
+        self.last_user = time.time()
+        if not self.brain or self.brain.mode == "steps":
+            quick = F.istantaneo(t, apri=lambda n: threading.Thread(target=self.hands.run, args=("apri", {"nome": n}), daemon=True).start())
+            if quick:
+                self.log("ares", quick + "  (comando istantaneo, senza AI)")
+                return
         if not self.brain:
             self.start()
             self.root.after(300, lambda: self.brain and self.brain.send_text(t))
@@ -1052,6 +1134,20 @@ def self_test(path):
         mouse.Controller().position
         out.append("mouse e tastiera ok")
         out.append("audio ok" if sd is not None else "audio ASSENTE")
+        assert F.nascondi("la password: ciao123 e carta 4111 1111 1111 1111").count(F.HIDDEN) == 2
+        assert F.istantaneo("che ore sono").startswith("Sono le")
+        out.append("filtro segreti e comandi istantanei ok")
+        if WIN:
+            import subprocess
+            np = subprocess.Popen(["notepad.exe"])
+            time.sleep(3)
+            u = ctypes.windll.user32
+            h = u.FindWindowW("Notepad", None)
+            els = F.elementi(h)
+            out.append(f"elementi del Blocco note: {len(els)} ({', '.join(e['nome'] for e in els[:6])})")
+            np.kill()
+            if not els:
+                raise RuntimeError("nessun elemento letto dal Blocco note")
         genai.Client(api_key="prova")
         out.append(f"gemini ok ({len(TOOLS)} strumenti)")
         app = App()
