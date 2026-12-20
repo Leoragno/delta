@@ -150,7 +150,7 @@ class Screen:
     def grab(self):
         """Fotografa lo schermo principale. Restituisce JPEG (bytes)."""
         if self.sct is None:  # mss va creato nel thread che lo usa
-            self.sct = mss.mss()
+            self.sct = getattr(mss, "MSS", None)() if hasattr(mss, "MSS") else mss.mss()
         self.mon = self.sct.monitors[1]
         shot = self.sct.grab(self.mon)
         img = Image.frombytes("RGB", shot.size, shot.bgra, "raw", "BGRX")
@@ -1042,5 +1042,31 @@ class App:
         self.root.mainloop()
 
 
+def self_test(path):
+    """Prova usata da GitHub: verifica che l'eseguibile abbia tutto (schermo, mouse, tastiera, audio, Gemini, finestra)."""
+    out = []
+    try:
+        jpg = Screen().grab()
+        out.append(f"schermo ok ({len(jpg)} byte)")
+        parse_keys("ctrl+shift+esc")
+        mouse.Controller().position
+        out.append("mouse e tastiera ok")
+        out.append("audio ok" if sd is not None else "audio ASSENTE")
+        genai.Client(api_key="prova")
+        out.append(f"gemini ok ({len(TOOLS)} strumenti)")
+        app = App()
+        app.root.after(500, app.root.destroy)
+        app.run()
+        out.append("finestra ok")
+        out.append("TUTTO OK")
+    except Exception as e:
+        out.append(f"ERRORE: {e!r}")
+    with open(path, "w", encoding="utf-8") as f:
+        f.write("\n".join(out))
+
+
 if __name__ == "__main__":
-    App().run()
+    if len(sys.argv) > 2 and sys.argv[1] == "--prova":
+        self_test(sys.argv[2])
+    else:
+        App().run()

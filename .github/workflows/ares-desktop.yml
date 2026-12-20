@@ -27,6 +27,13 @@ jobs:
         run: python -c "import ast,sys; ast.parse(open('desktop/ares_desktop.py',encoding='utf-8').read())"
       - name: Crea AresDesktop.exe
         run: pyinstaller --onefile --noconsole --name AresDesktop --icon desktop/ares.ico --collect-submodules pynput desktop/ares_desktop.py
+      - name: Prova l'eseguibile su Windows
+        shell: pwsh
+        run: |
+          $p = Start-Process dist/AresDesktop.exe -ArgumentList '--prova', "$PWD/prova.txt" -PassThru
+          if (-not $p.WaitForExit(90000)) { $p.Kill(); throw 'AresDesktop.exe non si chiude' }
+          $r = Get-Content prova.txt -Raw; Write-Output $r
+          if ($r -notmatch 'TUTTO OK' -or $r -match 'audio ASSENTE') { throw 'prova fallita' }
       - name: Pubblica il download
         shell: pwsh
         env:
