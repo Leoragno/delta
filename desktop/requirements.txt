@@ -1,0 +1,5 @@
+google-genai>=1.30
+mss>=9
+pillow>=10
+pynput>=1.7.7
+sounddevice>=0.4.6

@@ -7,7 +7,7 @@
    Le chiavi restano solo su questo dispositivo (localStorage). */
 (() => {
 'use strict';
-const VERSION = '2026.12.19-2116';
+const VERSION = '2026.12.20-2233';
 window.DELTA_VERSION = VERSION;
 const CFG = 'delta-cfg';
 const cfg = (() => { try { return JSON.parse(localStorage.getItem(CFG)) || {}; } catch { return {}; } })();
@@ -423,6 +423,7 @@ function setup(first) {
    ${cfg.gclient ? `<button type="button" class="sec" data-g>${gTok() ? 'Google collegato ✓ (ricollega)' : 'Collega Google'}</button>` : ''}
   </fieldset></details>
   ${first || !cfg.gemini ? '' : '<fieldset><legend>Controllo dell\'AI</legend><p>Se gli agenti vanno in errore, tocca qui: provo Gemini e ti dico cosa non va.</p><button type="button" class="sec" data-test>Prova l\'AI</button></fieldset>'}
+  ${first ? '' : '<fieldset><legend>Ares sul PC (Windows)</legend><p>Ares Desktop vede lo schermo, ti ascolta e usa mouse e tastiera per te. Scaricalo sul PC, aprilo e incolla il link di collegamento qui sotto.</p><a class="sec" style="display:block;text-align:center;text-decoration:none" href="https://github.com/Leoragno/delta/releases/download/ares-desktop/AresDesktop.exe" target="_blank" rel="noopener">Scarica Ares Desktop</a></fieldset>'}
   ${first || !cfg.gh ? '' : '<fieldset><legend>Collega un altro dispositivo</legend><p>Crea un link che collega il PC (o un altro telefono) senza riscrivere niente. Contiene le tue chiavi: mandalo solo a te stesso e non condividerlo.</p><button type="button" class="sec" data-share>Crea il link di collegamento</button></fieldset>'}
   <div class="msg" role="status"></div>
   <button class="go" type="submit">Prova e salva</button>

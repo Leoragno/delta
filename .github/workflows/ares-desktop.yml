@@ -1,0 +1,38 @@
+name: Ares Desktop (Windows)
+on:
+  push:
+    branches: [main]
+    paths: ['desktop/**', '.github/workflows/ares-desktop.yml']
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Dipendenze
+        run: pip install -r desktop/requirements.txt pyinstaller
+      - name: Versione e icona
+        shell: pwsh
+        run: |
+          $v = [System.TimeZoneInfo]::ConvertTimeBySystemTimeZoneId([DateTime]::UtcNow, 'W. Europe Standard Time').ToString('yyyy.MM.dd-HHmm')
+          (Get-Content desktop/ares_desktop.py -Raw -Encoding utf8).Replace('__VERSION__', $v) | Set-Content desktop/ares_desktop.py -Encoding utf8 -NoNewline
+          python -c "from PIL import Image; Image.open('icon-512.png').save('desktop/ares.ico', sizes=[(16,16),(32,32),(48,48),(256,256)])"
+          "V=$v" >> $env:GITHUB_ENV
+      - name: Prova veloce
+        run: python -c "import ast,sys; ast.parse(open('desktop/ares_desktop.py',encoding='utf-8').read())"
+      - name: Crea AresDesktop.exe
+        run: pyinstaller --onefile --noconsole --name AresDesktop --icon desktop/ares.ico --collect-submodules pynput desktop/ares_desktop.py
+      - name: Pubblica il download
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view ares-desktop 2>$null
+          if ($LASTEXITCODE -ne 0) { gh release create ares-desktop --title "Ares Desktop" --notes "Scarica AresDesktop.exe e aprilo. Si collega con il link di Delta." --latest=false }
+          gh release upload ares-desktop dist/AresDesktop.exe --clobber
+          gh release edit ares-desktop --notes "Versione $env:V. Scarica AresDesktop.exe e aprilo: si collega con il link di Delta (Impostazioni → Connessioni → Crea il link di collegamento)."
