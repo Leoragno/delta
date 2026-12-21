@@ -34,6 +34,16 @@ jobs:
           if (-not $p.WaitForExit(90000)) { $p.Kill(); throw 'AresDesktop.exe non si chiude' }
           $r = Get-Content prova.txt -Raw; Write-Output $r
           if ($r -notmatch 'TUTTO OK' -or $r -match 'audio ASSENTE') { throw 'prova fallita' }
+      - name: Prova l'aggiornamento automatico (sostituzione dell'exe)
+        shell: pwsh
+        run: |
+          $d = "$env:RUNNER_TEMP\upd"; New-Item -ItemType Directory -Force $d | Out-Null
+          "vecchio" | Set-Content "$d\AresDesktop.exe"; "nuovo" | Set-Content "$d\nuovo.exe"
+          $env:APPDATA = $d
+          python -c "import sys; sys.path.insert(0,'desktop'); import ares_desktop as A; A.APPDIR=r'$d'; sys.executable=r'$d\AresDesktop.exe'; A.swap_and_restart(r'$d\nuovo.exe', restart=False)"
+          Start-Sleep -Seconds 6
+          $c = (Get-Content "$d\AresDesktop.exe" -Raw).Trim(); Write-Output "contenuto: $c"
+          if ($c -ne 'nuovo') { throw 'sostituzione non riuscita' }
       - name: Pubblica il download
         shell: pwsh
         env:

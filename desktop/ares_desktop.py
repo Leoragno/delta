@@ -1014,6 +1014,54 @@ def describe(name, a):
     return name
 
 
+# ---------------------------------------------------------------- aggiornamento automatico
+RELEASE_API = "https://api.github.com/repos/Leoragno/delta/releases/tags/ares-desktop"
+
+
+def newer_release(current):
+    """(versione, url dell'exe) se su GitHub c'è una versione più nuova, altrimenti None."""
+    if not re.fullmatch(r"\d{4}\.\d{2}\.\d{2}-\d{4}", current or ""):
+        return None  # versione di sviluppo: non si aggiorna
+    req = urllib.request.Request(RELEASE_API, headers={"User-Agent": "AresDesktop", "Accept": "application/vnd.github+json"})
+    with urllib.request.urlopen(req, timeout=15) as r:
+        j = json.loads(r.read().decode())
+    m = re.search(r"Versione (\d{4}\.\d{2}\.\d{2}-\d{4})", j.get("body") or "")
+    exe = next((a["browser_download_url"] for a in j.get("assets", []) if a.get("name") == "AresDesktop.exe"), None)
+    if m and exe and m.group(1) > current:
+        return m.group(1), exe
+    return None
+
+
+def download(url, dest):
+    req = urllib.request.Request(url, headers={"User-Agent": "AresDesktop"})
+    tmp = dest + ".part"
+    with urllib.request.urlopen(req, timeout=60) as r, open(tmp, "wb") as f:
+        while True:
+            b = r.read(1 << 16)
+            if not b:
+                break
+            f.write(b)
+    if os.path.getsize(tmp) < 5_000_000:
+        raise RuntimeError("file scaricato incompleto")
+    os.replace(tmp, dest)
+
+
+def swap_and_restart(new_exe, restart=True):
+    """Uno script aspetta che Ares Desktop si chiuda, sostituisce l'exe e (se richiesto) lo riapre."""
+    exe = sys.executable
+    bat = os.path.join(APPDIR, "aggiorna.bat")
+    with open(bat, "w", encoding="utf-8") as f:
+        f.write(f"""@echo off
+:wait
+tasklist /FI "PID eq {os.getpid()}" | find "{os.getpid()}" >nul && (timeout /t 1 /nobreak >nul & goto wait)
+move /y "{new_exe}" "{exe}" >nul
+{'start "" "' + exe + '"' if restart else ''}
+del "%~f0"
+""")
+    import subprocess
+    subprocess.Popen(["cmd", "/c", bat], creationflags=0x08000000)  # senza finestra
+
+
 # ---------------------------------------------------------------- finestra
 class App:
     def __init__(self):
@@ -1040,6 +1088,9 @@ class App:
         self._build()
         self._listeners()
         threading.Thread(target=self._watch_target, daemon=True).start()
+        self.update_file = None
+        if getattr(sys, "frozen", False):
+            threading.Thread(target=self._check_update, daemon=True).start()
         if not (self.cfg.get("gemini") or self.cfg.get("openrouter")):
             self.root.after(200, self.setup)
 
@@ -1052,6 +1103,7 @@ class App:
         self.status = tk.Label(bar, text="Pronto", fg="#9aa0a6", bg="#111317", font=("Segoe UI", 10))
         self.status.pack(side="left", padx=10)
         tk.Button(bar, text="⚙", command=self.setup, bg="#1c1f26", fg="white", relief="flat", width=3).pack(side="right")
+        self.upd = tk.Button(bar, text="Aggiorna", command=self.apply_update, bg=ACCENT, fg="white", relief="flat")
         self.logbox = scrolledtext.ScrolledText(r, wrap="word", bg="#16181d", fg="#e8eaed", relief="flat", font=("Segoe UI", 10), height=18)
         self.logbox.pack(fill="both", expand=True, padx=12, pady=4)
         for tag, col in (("tu", "#8ab4f8"), ("ares", "#ffb27a"), ("azione", "#9aa0a6"), ("errore", "#ff6b5e"), ("sistema", "#81c995")):
@@ -1079,6 +1131,30 @@ class App:
     def _save_opts(self):
         self.cfg["headset"] = bool(self.headset.get())
         save_cfg(self.cfg)
+
+    def _check_update(self):
+        try:
+            found = newer_release(VERSION)
+            if not found:
+                return
+            ver, url = found
+            self.log("sistema", f"C'è una nuova versione di Ares Desktop ({ver}): la scarico.")
+            dest = os.path.join(APPDIR, "AresDesktop-nuovo.exe")
+            os.makedirs(APPDIR, exist_ok=True)
+            download(url, dest)
+            self.update_file = dest
+            self.ui(lambda: self.upd.pack(side="right", padx=(0, 6)))
+            self.log("sistema", "Aggiornamento pronto: tocca «Aggiorna» (oppure si installa quando chiudi Ares Desktop).")
+        except Exception as e:
+            self.log("sistema", f"Controllo aggiornamenti non riuscito ({e}).")
+
+    def apply_update(self):
+        if not self.update_file:
+            return
+        swap_and_restart(self.update_file)
+        self.update_file = None
+        self.stop()
+        self.root.after(400, self.root.destroy)
 
     def hide(self, text):
         return F.nascondi(text, (self.cfg.get("gemini", ""), self.cfg.get("gh", ""), self.cfg.get("openrouter", "")))
@@ -1253,6 +1329,11 @@ class App:
         keyboard.GlobalHotKeys({"<ctrl>+<alt>+a": lambda: self.ui(self.toggle)}).start()
 
     def quit(self):
+        if self.update_file:  # aggiornamento scaricato: lo installo alla chiusura, senza riaprire
+            try:
+                swap_and_restart(self.update_file, restart=False)
+            except Exception:
+                pass
         self.stop()
         self.root.after(300, self.root.destroy)
 
