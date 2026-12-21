@@ -14,3 +14,14 @@ self.addEventListener('fetch', e => {
     return r;
   }).catch(() => caches.match(e.request, {ignoreSearch:true}).then(r => r || (e.request.mode === 'navigate' ? caches.match('./index.html') : Response.error()))));
 });
+
+/* tocco sulla notifica: apre Delta sulla chat giusta */
+self.addEventListener('notificationclick', e => {
+  e.notification.close();
+  const chat = e.notification.data?.chat;
+  e.waitUntil(self.clients.matchAll({type:'window', includeUncontrolled:true}).then(list => {
+    const c = list[0];
+    if (c) { c.postMessage({open:chat}); return c.focus(); }
+    return self.clients.openWindow('./#chat=' + encodeURIComponent(chat || ''));
+  }));
+});

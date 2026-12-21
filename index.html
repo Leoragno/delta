@@ -956,7 +956,7 @@ function note(t) { $('#note').textContent = t || ''; }
 /* ---------- risposte degli agenti ---------- */
 async function agentReply(a, chatId, images) {
   const ctl = new AbortController(); ctrls[chatId] = ctl;
-  busy[chatId] = a.id; streamTxt[chatId] = ''; setStatus(); showTyping(a, chatId);
+  busy[chatId] = a.id; streamTxt[chatId] = ''; setStatus(); showTyping(a, chatId); stayAwake(true);
   let away = document.hidden; const onVis = () => { if (document.hidden) away = true; };
   document.addEventListener('visibilitychange', onVis);
   try {
@@ -989,7 +989,7 @@ async function agentReply(a, chatId, images) {
         : 'Non sono riuscito a rispondere: ' + (e?.message || 'errore sconosciuto') + '.';
       await addMsg({chat:chatId, role:'err', from:a.id, text:why});
     }
-  } finally { document.removeEventListener('visibilitychange', onVis); busy[chatId] = null; ctrls[chatId] = null; streamTxt[chatId] = ''; hideTyping(chatId); setStatus(); }
+  } finally { stayAwake(false); document.removeEventListener('visibilitychange', onVis); busy[chatId] = null; ctrls[chatId] = null; streamTxt[chatId] = ''; hideTyping(chatId); setStatus(); }
 }
 const retryLater = new Set();
 function retryNow() {
@@ -1059,8 +1059,25 @@ function arrived(a, chatId, text, isVoice) {
   if (chatId !== cur || document.hidden || (narrow() && !$('#app').classList.contains('chat'))) {
     const c = byId[chatId];
     toast(`${avatar(a,'sm')}<div><b>${esc(c.group ? `${a.name} · ${c.name}` : a.name)}</b><span>${esc(plain(text))}</span></div>`, chatId);
+    if (document.hidden) notify(c.group ? `${a.name} · ${c.name}` : a.name, plain(text), chatId);
   }
 }
+/* notifica di sistema quando Ares risponde e Delta è in secondo piano (finché Android la tiene sveglia) */
+function notify(title, body, chatId) {
+  if (!prefs.notify || !('Notification' in window) || Notification.permission !== 'granted' || !navigator.serviceWorker) return;
+  navigator.serviceWorker.ready.then(r => r.showNotification(title, {body:body.slice(0, 180), icon:'icon-192.png', badge:'icon-192.png', tag:'delta-' + chatId, renotify:true, data:{chat:chatId}})).catch(() => {});
+}
+navigator.serviceWorker?.addEventListener('message', e => { const id = e.data?.open; if (id && byId[id]) open(id); });
+/* schermo acceso mentre un agente scrive: se il telefono si spegne, Android interrompe la risposta */
+let wake = null, wakeN = 0;
+async function stayAwake(on) {
+  wakeN = Math.max(0, wakeN + (on ? 1 : -1));
+  try {
+    if (wakeN && !wake && !document.hidden && navigator.wakeLock) { wake = await navigator.wakeLock.request('screen'); wake.addEventListener('release', () => { wake = null; }); }
+    if (!wakeN && wake) { const w = wake; wake = null; await w.release(); }
+  } catch { wake = null; }
+}
+document.addEventListener('visibilitychange', () => { if (!document.hidden && wakeN && !wake) { wakeN--; stayAwake(true); } });
 async function send() {
   const text = $('#inp').value.trim();
   if ((!text && !pend.img) || !cur || busy[cur]) return;
@@ -1232,6 +1249,7 @@ function settingsHTML() {
    <div class="row"><span>Risposte</span>${seg('tier',[['quick','Veloci'],['default','Bilanciate'],['complex','Massime']])}</div>
    ${tog('enter','Invio con il tasto Enter')}
    ${tog('sound','Suoni dei messaggi')}
+   ${'Notification' in window ? tog('notify','Notifica quando un agente risponde e sei in un\'altra app') : ''}
    ${tts ? tog('voiceback','Rispondi con un vocale ai miei vocali') + tog('autoread','Leggi ad alta voce tutte le risposte') : ''}
   </div><p class="hint">«Massime» ragiona più a fondo ma risponde più lentamente. Con Invio attivo, Maiusc+Invio va a capo.</p></div>
   <div class="gl"><h3>Cervello</h3><div class="box">
@@ -1578,7 +1596,14 @@ $('#list').addEventListener('click', async e => {
     for (const c of CHATS) await clearChat(c.id); toast('Chat svuotate');
   }
 });
-$('#list').addEventListener('change', e => { const s = e.target.closest('input[data-set]'); if (s) { prefs[s.dataset.set] = s.checked; applyPrefs(); if (s.dataset.set === 'sound' && s.checked) sfx.play('reply'); } });
+$('#list').addEventListener('change', async e => {
+  const s = e.target.closest('input[data-set]'); if (!s) return;
+  if (s.dataset.set === 'notify' && s.checked && Notification.permission !== 'granted') {
+    const ok = await Notification.requestPermission().catch(() => 'denied');
+    if (ok !== 'granted') { s.checked = false; return toast('Notifiche bloccate: attivale nelle impostazioni del telefono per Delta'); }
+  }
+  prefs[s.dataset.set] = s.checked; applyPrefs(); if (s.dataset.set === 'sound' && s.checked) sfx.play('reply');
+});
 $('#list').addEventListener('contextmenu', e => { const b = e.target.closest('.ci'); if (b) { e.preventDefault(); openMenu('chat', b.dataset.id, e.clientX, e.clientY); } });
 $('#back').addEventListener('click', () => { closeFind(); $('#app').classList.remove('chat'); renderSide(); });
 const toggleInfo = () => { const i = $('#info'); i.hidden = !i.hidden; if (!i.hidden) renderInfo(); };
@@ -1927,7 +1952,11 @@ syncAct();
   msgCol.orderBy('ts','desc').limit(800).onSnapshot(s => {
     if (!s.metadata.fromCache) { clearTimeout(timer); if (/caricare le chat/.test($('#note').textContent)) note(''); }
     msgs = s.docs.map(x => ({...x.data(), id:x.id}));
-    if (!firstLoad) { firstLoad = true; shownChat = null; }
+    if (!firstLoad) {
+      firstLoad = true; shownChat = null;
+      const h = location.hash.match(/^#chat=(.+)$/); /* aperta da una notifica */
+      if (h) { history.replaceState(null, '', location.pathname + location.search); const id = decodeURIComponent(h[1]); if (byId[id]) setTimeout(() => open(id), 0); }
+    }
     if (brain) render();
   }, () => { clearTimeout(timer); note('Le chat salvate non sono raggiungibili ora.'); });
 })();
