@@ -701,7 +701,7 @@ let cur = null, msgs = [], busy = {}, relayStatus = {}, ctrls = {}, streamTxt = 
 let view = 'chats', filter = 'all', findQ = '', findIdx = -1, pend = {}, menuCtx = null, newBelow = 0;
 const seen = store.get('ares-seen') || {};
 let pins = store.get('ares-pins') || [], marked = store.get('ares-unread') || [], drafts = store.get('ares-drafts') || {};
-const prefs = Object.assign({theme:'dark', acc:'delta', wall:'tinta', fs:'m', enter:true, autoread:false, voiceback:true, rate:1, tier:'default'}, store.get('ares-prefs') || {});
+const prefs = Object.assign({theme:'dark', acc:'delta', wall:'tinta', fs:'m', enter:true, autoread:false, voiceback:true, autosave:true, rate:1, tier:'default'}, store.get('ares-prefs') || {});
 let repo = store.get('ares-repo');
 if ((prefs.v || 0) < 2) { prefs.v = 2; prefs.acc = 'delta'; if (prefs.theme === 'auto') prefs.theme = 'dark'; }
 const hostTheme = document.documentElement.getAttribute('data-theme');
@@ -1084,7 +1084,7 @@ async function send() {
   if (!sample) { note('Per parlare con gli agenti inserisci la chiave di Gemini in Impostazioni → Connessioni.'); return; }
   const chatId = cur, img = pend.img;
   const m = {chat:chatId, role:'user', text, reply:pend.reply, fwd:pend.fwd, img:img?.thumb};
-  $('#inp').value = ''; delete drafts[chatId]; store.set('ares-drafts', drafts); pend = {}; grow(); renderBar(); syncAct();
+  qDone(); $('#inp').value = ''; delete drafts[chatId]; store.set('ares-drafts', drafts); pend = {}; grow(); renderBar(); syncAct();
   stickBottom = true;
   sfx.play('sent'); await addMsg(m);
   const images = img ? [img.blob] : undefined;
@@ -1249,6 +1249,7 @@ function settingsHTML() {
    <div class="row"><span>Risposte</span>${seg('tier',[['quick','Veloci'],['default','Bilanciate'],['complex','Massime']])}</div>
    ${tog('enter','Invio con il tasto Enter')}
    ${tog('sound','Suoni dei messaggi')}
+   ${tog('autosave','Salva le chat nel second brain in automatico')}
    ${'Notification' in window ? tog('notify','Notifica quando un agente risponde e sei in un\'altra app') : ''}
    ${tts ? tog('voiceback','Rispondi con un vocale ai miei vocali') + tog('autoread','Leggi ad alta voce tutte le risposte') : ''}
   </div><p class="hint">«Massime» ragiona più a fondo ma risponde più lentamente. Con Invio attivo, Maiusc+Invio va a capo.</p></div>
@@ -1325,24 +1326,30 @@ function briefQs() {
   const scan = t => {
     const out = []; const lines = String(t || '').split('\n');
     lines.forEach((l, i) => {
-      if (!/compiti bloccati/i.test(l) || !/^\s*(#|\*\*)/.test(l)) return;
+      /* titoli accettati: «Compiti bloccati», «Rimasto aperto», «Domande»; elenchi con -, *, 1. oppure riquadri > */
+      if (!/compiti bloccati|rimasto aperto|domande per te|^\W*domande\b|ares ti chiede/i.test(l) || !/^\s*(>\s*)?(#|\*\*)/.test(l)) return;
       for (const line of lines.slice(i + 1)) {
-        if (/^\s*(#|\*\*)/.test(line) && out.length) break;
-        if (/^\s*$/.test(line)) { if (out.length) break; continue; }
-        const m = line.match(/^\s*[-*]\s+(.*)$/); if (m && /\?/.test(m[1])) out.push(m[1].replace(/\*\*/g, '').trim());
+        if (/^\s*(>\s*)?(#|\*\*[^*]+\*\*\s*$)/.test(line) && out.length) break;
+        if (/^\s*>?\s*$/.test(line)) { if (out.length) break; continue; }
+        const m = line.match(/^\s*(?:>\s*)?(?:[-*]|\d+[.)])\s+(.*)$/) || line.match(/^\s*>\s+(.*\?.*)$/);
+        if (m && /\?/.test(m[1])) out.push(m[1].replace(/\*\*/g, '').replace(/^\[[ x>]\]\s*/, '').trim());
       }
     });
-    return out;
+    return [...new Set(out)];
   };
   let day = brain?.diario, out = scan(day?.testo);
   if (!out.length && brain?.ieri?.testo && day?.data !== brain.ieri.data) { day = brain.ieri; out = scan(day.testo); }
   if (!out.length) return null;
   const key = day.data + ':' + out.join('|').length;
-  return (store.get('ares-qdone') || []).includes(key) ? null : {key, qs:out};
+  if ((store.get('ares-qdone') || []).includes(key)) return null;
+  const later = store.get('ares-qlater');
+  if (later && later.key === key && Date.now() < later.until) return null; /* «Più tardi»: torna dopo 3 ore */
+  return {key, qs:out};
 }
+function qDone() { if (pend.qkey) store.set('ares-qdone', [...(store.get('ares-qdone') || []).slice(-20), pend.qkey]); }
 function qCard(c) {
   if (c.id !== CHATS[0]?.id) return '';
-  const q = briefQs(); if (!q) return '';
+  const q = briefQs(); if (!q || pend.qkey === q.key) return '';
   return `<div class="qcard" style="--c:${c.col}"><b>${svg('spark')} ${esc(c.name)} ti chiede</b><ul>${q.qs.map(x => `<li>${esc(x)}</li>`).join('')}</ul><p>Rispondi in un messaggio: compila ${esc(c.name)} le note per te.</p><div><button type="button" data-qa="go">Rispondi</button><button type="button" data-qa="later">Più tardi</button></div></div>`;
 }
 function renderMsgs(force) {
@@ -1625,13 +1632,41 @@ $('#ibody').addEventListener('click', async e => {
     const c = byId[cur], list = msgs.filter(m => m.chat === cur && m.role !== 'relay');
     if (!list.length) return toast('La chat è vuota');
     const now = new Date(), path = `00-Inbox/chat/${ymd(now)}-${pad(now.getHours())}${pad(now.getMinutes())}-${c.id}.md`;
-    const md = `# Chat con ${c.name} — ${ymd(new Date())}\n\n` + list.map(m => `**${m.role === 'user' ? 'Leonardo' : byId[m.from]?.name || m.from}** (${dayLabel(m.ts)} ${hm(m.ts)})${m.star ? ' ⭐' : ''}\n${m.reply ? `> ${m.reply.name}: ${plain(m.reply.text || '').slice(0, 200)}\n` : ''}${m.fwd ? `> Inoltrato da ${m.fwd.name}: ${plain(m.fwd.text || '').slice(0, 300)}\n` : ''}${[m.img ? '(foto)' : '', m.voice ? (m.text ? '(vocale)' : '(vocale senza trascrizione)') : ''].filter(Boolean).join(' ')}${m.img || m.voice ? ' ' : ''}${m.text || ''}\n`).join('\n');
+    const md = `# Chat con ${c.name} — ${ymd(new Date())}\n\n` + chatMd(list);
     a.lastChild.textContent = 'Salvo…';
     try { await vWrite(path, md, `ares: salva la chat con ${c.name}`); toast(`Salvata in ${path}`); }
     catch (err) { toast('Non riesco a salvare: ' + (err?.message || 'errore')); }
     if (!$('#info').hidden) renderInfo();
   }
 });
+function chatMd(list) {
+  return list.map(m => `**${m.role === 'user' ? 'Leonardo' : byId[m.from]?.name || m.from}** (${dayLabel(m.ts)} ${hm(m.ts)})${m.star ? ' ⭐' : ''}\n${m.reply ? `> ${m.reply.name}: ${plain(m.reply.text || '').slice(0, 200)}\n` : ''}${m.fwd ? `> Inoltrato da ${m.fwd.name}: ${plain(m.fwd.text || '').slice(0, 300)}\n` : ''}${[m.img ? '(foto)' : '', m.voice ? (m.text ? '(vocale)' : '(vocale senza trascrizione)') : ''].filter(Boolean).join(' ')}${m.img || m.voice ? ' ' : ''}${m.text || ''}\n`).join('\n');
+}
+/* Salvataggio automatico: le chat nuove finiscono in 00-Inbox/chat/ (un file al giorno per chat),
+   così la revisione notturna e i brief possono imparare dalle conversazioni. */
+let autoSaving = false;
+async function autoSave() {
+  if (!prefs.autosave || autoSaving || !mcp || !brain) return;
+  autoSaving = true;
+  try {
+    const last = store.get('ares-autosave') || {};
+    for (const c of CHATS) {
+      const since = last[c.id] || 0;
+      const fresh = msgs.filter(m => m.chat === c.id && m.role !== 'relay' && m.role !== 'err' && (m.ts || 0) > since).sort((a, b) => a.ts - b.ts);
+      if (!fresh.some(m => m.role === 'user') || !fresh.some(m => m.role === 'agent')) continue;
+      const path = `00-Inbox/chat/${ymd(new Date())}-auto-${c.id}.md`;
+      let old = '';
+      try { old = await vRead(path); } catch (e) { if (!is404(e)) continue; }
+      const head = old.trim() ? old.replace(/\s*$/, '') + '\n\n' : `# Chat con ${c.name} — ${ymd(new Date())} (salvata da Delta)\n\n`;
+      await vWrite(path, head + chatMd(fresh), `ares: salva in automatico la chat con ${c.name}`);
+      last[c.id] = Math.max(...fresh.map(m => m.ts || 0));
+      store.set('ares-autosave', last);
+    }
+  } catch (e) { console.warn('salvataggio automatico non riuscito', e); }
+  finally { autoSaving = false; }
+}
+document.addEventListener('visibilitychange', () => { if (document.hidden) autoSave(); });
+setInterval(() => { if (!document.hidden && !Object.values(busy).some(Boolean)) autoSave(); }, 30 * 60e3);
 const inp = $('#inp');
 inp.addEventListener('input', () => { grow(); syncAct(); drafts[cur] = inp.value; store.set('ares-drafts', drafts); });
 inp.addEventListener('keydown', e => {
@@ -1779,7 +1814,7 @@ async function sendVoice(text, secs, blob, file) {
     catch (e) { if (!text) return toast('Non riesco a salvare l\'audio: ' + (e?.message || 'errore')); toast('Audio non salvato, mando la trascrizione'); }
   }
   const m = {chat:chatId, role:'user', text, voice:{d:secs}, audio, file, reply:pend.reply, fwd:pend.fwd};
-  pend = {}; renderBar(); stickBottom = true;
+  qDone(); pend = {}; renderBar(); stickBottom = true;
   sfx.play('sent'); await addMsg(m);
   if (byId[chatId].group) await groupReply(chatId); else await agentReply(byId[chatId], chatId);
 }
@@ -1805,7 +1840,7 @@ $('#act').addEventListener('click', () => {
   recUI();
   r.timer = setInterval(() => { recUI(); if (Date.now() - r.t0 > 120000) recFinish('voice'); }, 250);
 });
-$('#bar').addEventListener('click', e => { if (e.target.closest('[data-act=unbar]')) { pend = {}; renderBar(); syncAct(); } });
+$('#bar').addEventListener('click', e => { if (e.target.closest('[data-act=unbar]')) { const q = pend.qkey; pend = {}; renderBar(); syncAct(); if (q) renderMsgs(); } });
 $('#att').addEventListener('click', () => $('#file').click());
 $('#file').addEventListener('change', async e => {
   const f = e.target.files?.[0]; e.target.value = ''; if (!f) return;
@@ -1831,8 +1866,8 @@ box.addEventListener('click', e => {
   const qa = e.target.closest('[data-qa]');
   if (qa) {
     const q = briefQs(); if (!q) return;
-    store.set('ares-qdone', [...(store.get('ares-qdone') || []).slice(-20), q.key]);
-    if (qa.dataset.qa === 'go') { pend = {reply:{id:'brief', from:CHATS[0].id, name:'Domande del brief', text:q.qs.join(' · ').slice(0, 600)}}; renderBar(); inp.focus(); }
+    if (qa.dataset.qa === 'go') { pend = {reply:{id:'brief', from:CHATS[0].id, name:'Domande del brief', text:q.qs.join(' · ').slice(0, 600)}, qkey:q.key}; renderBar(); inp.focus(); }
+    else store.set('ares-qlater', {key:q.key, until:Date.now() + 3 * 3600e3});
     renderMsgs(); return;
   }
   const a = e.target.closest('[data-ask]'); if (a) { inp.value = a.dataset.ask; send(); return; }
