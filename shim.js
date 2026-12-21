@@ -7,7 +7,7 @@
    Le chiavi restano solo su questo dispositivo (localStorage). */
 (() => {
 'use strict';
-const VERSION = '2026.12.20-2253';
+const VERSION = '2026.12.21-1052';
 window.DELTA_VERSION = VERSION;
 const CFG = 'delta-cfg';
 const cfg = (() => { try { return JSON.parse(localStorage.getItem(CFG)) || {}; } catch { return {}; } })();
@@ -203,7 +203,7 @@ async function geminiCall(tier, contents, extra, signal, onText) {
 /* ---------- riserva gratuita: OpenRouter (solo modelli gratuiti «:free») ---------- */
 const OR = 'https://openrouter.ai/api/v1';
 let FORCE_OR = false, ORM = null, GEM_PAUSE = 0;
-const OR_FALLBACK = ['deepseek/deepseek-chat-v3.1:free', 'meta-llama/llama-3.3-70b-instruct:free', 'qwen/qwen3-235b-a22b:free', 'mistralai/mistral-small-3.2-24b-instruct:free'];
+const OR_FALLBACK = ['z-ai/glm-5.3:free', 'nvidia/nemotron-3-ultra-550b-a55b:free', 'google/gemma-4-31b-it:free', 'nvidia/nemotron-3.5-super-vl:free'];
 async function orModels() {
   if (ORM) return ORM;
   try { const c = JSON.parse(localStorage.getItem('delta-ormodels')); if (c && Date.now() - c.at < 864e5) return ORM = c; } catch {}
@@ -211,10 +211,12 @@ async function orModels() {
   try {
     const r = await fetch(OR + '/models', {signal:AbortSignal.timeout?.(15000)});
     const d = (await r.json()).data || [];
-    const pref = /deepseek|qwen|llama-3\.3|llama-4|gemini|mistral|glm|gpt-oss|kimi/i;
-    list = d.filter(m => /:free$/.test(m.id) && (m.supported_parameters || []).includes('tools') && (m.context_length || 0) >= 32000)
-      .map(m => ({id:m.id, img:(m.architecture?.input_modalities || []).includes('image'), s:(pref.test(m.id) ? 1e7 : 0) + Math.min(m.context_length || 0, 2e5)}))
-      .sort((a, b) => b.s - a.s).slice(0, 6).map(({id, img}) => ({id, img}));
+    /* i migliori per primi; esclusi i modelli minuscoli o fatti solo per chiamare strumenti */
+    const W = [[/glm/i, 50], [/nemotron-3-ultra|ultra/i, 45], [/gemma-4-31b|gemma-[5-9]/i, 40], [/super-vl|super/i, 38], [/deepseek|qwen|kimi|llama-4|gpt-oss|mistral-(medium|large)/i, 35], [/intellect/i, 25], [/lightning|gemma/i, 20]];
+    const tiny = /\b(?:0?\.\d|[1-7](?:\.\d)?)b\b|nano|toolcall|lfm/i;
+    list = d.filter(m => /:free$/.test(m.id) && !tiny.test(m.id) && (m.supported_parameters || []).includes('tools') && (m.context_length || 0) >= 32000)
+      .map(m => ({id:m.id, img:(m.architecture?.input_modalities || []).includes('image'), s:(W.find(([re]) => re.test(m.id))?.[1] || 0) * 1e7 + Math.min(m.context_length || 0, 2e5) - (/^~/.test(m.id) ? 1 : 0)}))
+      .sort((a, b) => b.s - a.s).slice(0, 5).map(({id, img}) => ({id, img}));
   } catch {}
   ORM = {list:list.length ? list : OR_FALLBACK.map(id => ({id, img:false})), at:Date.now()};
   if (list.length) localStorage.setItem('delta-ormodels', JSON.stringify(ORM));

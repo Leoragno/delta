@@ -866,7 +866,7 @@ class Brain:
 
 # ---------------------------------------------------------------- riserva gratuita: OpenRouter
 OR_URL = "https://openrouter.ai/api/v1"
-OR_FALLBACK = ["deepseek/deepseek-chat-v3.1:free", "meta-llama/llama-3.3-70b-instruct:free", "qwen/qwen3-235b-a22b:free"]
+OR_FALLBACK = ["z-ai/glm-5.3:free", "nvidia/nemotron-3-ultra-550b-a55b:free", "nvidia/nemotron-3.5-super-vl:free", "google/gemma-4-31b-it:free"]
 _OR_CACHE = {}
 
 
@@ -878,16 +878,21 @@ def or_models():
         req = urllib.request.Request(OR_URL + "/models", headers={"User-Agent": "AresDesktop"})
         with urllib.request.urlopen(req, timeout=15) as r:
             data = json.loads(r.read().decode()).get("data", [])
-        pref = re.compile(r"deepseek|qwen|llama-3\.3|llama-4|gemini|mistral|glm|gpt-oss|kimi", re.I)
-        cands = [m for m in data if m.get("id", "").endswith(":free") and "tools" in (m.get("supported_parameters") or [])
+        weights = [(r"glm", 50), (r"nemotron-3-ultra|ultra", 45), (r"gemma-4-31b|gemma-[5-9]", 40), (r"super-vl|super", 38),
+                   (r"deepseek|qwen|kimi|llama-4|gpt-oss|mistral-(medium|large)", 35), (r"intellect", 25), (r"lightning|gemma", 20)]
+        tiny = re.compile(r"\b(?:0?\.\d|[1-7](?:\.\d)?)b\b|nano|toolcall|lfm", re.I)
+        def score(m):
+            w = next((v for r, v in weights if re.search(r, m["id"], re.I)), 0)
+            return (w, min(m.get("context_length") or 0, 200000), not m["id"].startswith("~"))
+        cands = [m for m in data if m.get("id", "").endswith(":free") and not tiny.search(m["id"]) and "tools" in (m.get("supported_parameters") or [])
                  and (m.get("context_length") or 0) >= 32000]
-        cands.sort(key=lambda m: (1 if pref.search(m["id"]) else 0, min(m.get("context_length") or 0, 200000)), reverse=True)
-        out = [(m["id"], "image" in ((m.get("architecture") or {}).get("input_modalities") or [])) for m in cands[:6]]
+        cands.sort(key=score, reverse=True)
+        out = [(m["id"], "image" in ((m.get("architecture") or {}).get("input_modalities") or [])) for m in cands[:5]]
     except Exception:
         pass
     if out:
         _OR_CACHE.update(list=out, at=time.time())
-    return out or [(m, False) for m in OR_FALLBACK]
+    return out or [(m, m in ("nvidia/nemotron-3.5-super-vl:free", "google/gemma-4-31b-it:free")) for m in OR_FALLBACK]
 
 
 def _low(schema):
