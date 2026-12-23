@@ -182,7 +182,7 @@ async function call(tier, contents, extra, signal, onText) {
 async function geminiCall(tier, contents, extra, signal, onText) {
   /* prova i modelli gratuiti uno dopo l'altro: se uno è occupato, finito o non esiste, passa al successivo */
   const m = await models(), q = tier === 'quick';
-  const chain = [...new Set([GOOD[q], ...(q ? [m.lite, m.flash] : [m.flash, m.lite]), 'gemini-2.5-flash', 'gemini-2.5-flash-lite', 'gemini-2.0-flash'].filter(Boolean))];
+  const chain = [...new Set([GOOD[q], ...(q ? [m.lite, m.flash] : [m.flash, m.lite]), 'gemini-2.5-flash', 'gemini-2.5-flash-lite'].filter(Boolean))];
   let last, wait = 0, daily = true;
   for (let round = 0; round < 2; round++) {
     for (const model of chain) {
@@ -203,7 +203,7 @@ async function geminiCall(tier, contents, extra, signal, onText) {
 /* ---------- riserva gratuita: OpenRouter (solo modelli gratuiti «:free») ---------- */
 const OR = 'https://openrouter.ai/api/v1';
 let FORCE_OR = false, ORM = null, GEM_PAUSE = 0;
-const OR_FALLBACK = ['z-ai/glm-5.3:free', 'nvidia/nemotron-3-ultra-550b-a55b:free', 'google/gemma-4-31b-it:free', 'nvidia/nemotron-3.5-super-vl:free'];
+const OR_FALLBACK = ['~z-ai/glm-latest:free', 'nvidia/nemotron-3-ultra-550b-a55b:free', 'google/gemma-4-31b-it:free', 'nvidia/nemotron-3.5-super-vl:free'];
 async function orModels() {
   if (ORM) return ORM;
   try { const c = JSON.parse(localStorage.getItem('delta-ormodels')); if (c && Date.now() - c.at < 864e5) return ORM = c; } catch {}

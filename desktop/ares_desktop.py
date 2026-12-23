@@ -553,7 +553,7 @@ def pick_live_model(client):
         return (s, float(v.group(1)) if v else 0)
 
     names.sort(key=score, reverse=True)
-    return names + [n for n in ("gemini-2.5-flash-native-audio-latest", "gemini-live-2.5-flash-preview", "gemini-2.0-flash-live-001") if n not in names]
+    return names + [n for n in ("gemini-2.5-flash-native-audio-latest",) if n not in names]
 
 
 STEP_ROUNDS = 8  # schermate per richiesta, poi chiede se continuare (come Open Ultron)
@@ -866,7 +866,7 @@ class Brain:
 
 # ---------------------------------------------------------------- riserva gratuita: OpenRouter
 OR_URL = "https://openrouter.ai/api/v1"
-OR_FALLBACK = ["z-ai/glm-5.3:free", "nvidia/nemotron-3-ultra-550b-a55b:free", "nvidia/nemotron-3.5-super-vl:free", "google/gemma-4-31b-it:free"]
+OR_FALLBACK = ["~z-ai/glm-latest:free", "nvidia/nemotron-3-ultra-550b-a55b:free", "nvidia/nemotron-3.5-super-vl:free", "google/gemma-4-31b-it:free"]
 _OR_CACHE = {}
 
 
