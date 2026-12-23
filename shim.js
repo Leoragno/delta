@@ -7,7 +7,7 @@
    Le chiavi restano solo su questo dispositivo (localStorage). */
 (() => {
 'use strict';
-const VERSION = '2026.12.24-0029';
+const VERSION = '2026.12.24-0033';
 window.DELTA_VERSION = VERSION;
 const CFG = 'delta-cfg';
 const cfg = (() => { try { return JSON.parse(localStorage.getItem(CFG)) || {}; } catch { return {}; } })();
