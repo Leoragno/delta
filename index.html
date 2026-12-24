@@ -423,6 +423,7 @@ button:active:not(:disabled){scale:.96}
 .htodo svg{width:18px;height:18px;flex:none;margin-top:1px;color:var(--acc)}
 .hag li{padding:7px 0 7px 12px;margin:4px 0;border-left:3px solid var(--acc);font-size:14.5px;line-height:1.35}
 .hnone{margin:8px 0 0;color:var(--mute);font-size:14px}
+.hdl{display:flex;align-items:center;gap:8px;margin:10px 0 0;padding:9px 12px;border-radius:12px;background:var(--fill);font-size:14px}.hdl svg{width:16px;height:16px;color:var(--acc);flex:none}
 .hags{display:flex;gap:6px;overflow-x:auto;margin:10px -6px 0;padding:2px 6px 4px;scrollbar-width:none}
 .hags button{display:flex;flex-direction:column;align-items:center;gap:6px;min-width:68px;font-size:12.5px;font-weight:500}
 .hst{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin:12px 0}
@@ -743,6 +744,7 @@ const nameH = c => `<span>${esc(c.name)}</span>${c.badge ? VF : ''}`;
 let brain = null, AG = [], CHATS = [], byId = {}, audioCol = null;
 const audioCache = new Map(), aud = new Audio();
 const canRec = !!(navigator.mediaDevices?.getUserMedia && window.MediaRecorder);
+const HIDE = new Set(); /* risposte vecchie nascoste mentre «Rigenera» aspetta la nuova */
 let cur = null, msgs = [], busy = {}, relayStatus = {}, ctrls = {}, streamTxt = {}, msgCol = null, sample = null, mcp = null, tts = null, dict = null, imgOK = false;
 let view = 'core', filter = 'all', findQ = '', findIdx = -1, pend = {}, menuCtx = null, newBelow = 0;
 const seen = store.get('ares-seen') || {};
@@ -927,7 +929,7 @@ const toolsFor = (a, chatId, canAsk) => [...a.caps.filter(k => TOOLS[k]).flatMap
 
 /* ---------- prompt: solo dal second brain ---------- */
 function transcript(chatId, n=30) {
-  return msgs.filter(m => m.chat === chatId).slice(-n).map(m => {
+  return msgs.filter(m => m.chat === chatId && !HIDE.has(m.id)).slice(-n).map(m => {
     const who = m.role === 'user' ? 'Leonardo' : m.role === 'relay' ? `(${byId[m.from]?.name} scrive a ${byId[m.to]?.name})` : (byId[m.from]?.name || 'Agente');
     const pre = (m.fwd ? `(inoltra un messaggio di ${m.fwd.name}: «${m.fwd.text}») ` : '') + (m.reply ? `(in risposta a ${m.reply.name}: «${m.reply.text}») ` : '') + (m.img ? '[foto allegata] ' : '') + (m.file ? (m.text ? `[file audio «${m.file}», trascritto:] ` : `[file audio «${m.file}»: non sono riuscito a trascriverlo, chiedi a Leonardo cosa contiene] `) : m.voice ? (m.text ? '[messaggio vocale] ' : '[messaggio vocale senza trascrizione: non sai cosa dice, chiedilo a Leonardo] ') : '');
     return `[${hm(m.ts)}] ${who}: ${pre}${m.text || ''}`;
@@ -1017,6 +1019,7 @@ async function agentReply(a, chatId, images) {
     const voice = (wantVoice || asked) && tts ? {d:dur(text)} : undefined;
     await addMsg({chat:chatId, role:'agent', from:a.id, text, voice});
     arrived(a, chatId, text, !!voice);
+    return true;
   } catch (e) {
     if (ctl.signal.aborted) {
       const part = (e?.text || streamTxt[chatId] || '').trim();
@@ -1062,12 +1065,14 @@ Rispondi solo con JSON: {"agenti":["id", ...]}`, {cache:false, modelTier:'quick'
     const pick = (v?.agenti || []).filter(id => AG.some(x => x.id === id));
     if (pick.length) ids = pick.slice(0,3);
   } catch {}
+  let ok = false;
   for (const id of ids) {
     if (!byId[id]) continue;
-    await agentReply(byId[id], chatId, images);
+    if (await agentReply(byId[id], chatId, images)) ok = true;
     if (stopped[chatId]) break;
   }
   stopped[chatId] = false;
+  return ok;
 }
 const stopped = {};
 /* ---------- suoni (Web Audio, niente file). Spenti finché Leonardo non li accende.
@@ -1142,8 +1147,15 @@ async function regen(chatId) {
   const list = msgs.filter(m => m.chat === chatId);
   let i = list.length - 1; while (i >= 0 && list[i].role !== 'user') i--;
   if (i < 0) return;
-  for (const m of list.slice(i+1)) if (m.role !== 'relay') await delMsg(m.id);
-  if (byId[chatId].group) await groupReply(chatId); else await agentReply(byId[chatId], chatId);
+  /* la risposta vecchia sparisce solo quando arriva quella nuova: se Gemini dà errore, resta */
+  const old = list.slice(i+1).filter(m => m.role !== 'relay');
+  old.forEach(m => HIDE.add(m.id)); render();
+  let ok = false;
+  try { ok = byId[chatId].group ? await groupReply(chatId) : await agentReply(byId[chatId], chatId); }
+  finally {
+    old.forEach(m => HIDE.delete(m.id));
+    if (ok) { for (const m of old) await delMsg(m.id); } else render();
+  }
 }
 function say(text, a) { if (tts) tts.speak(plain(text).slice(0,2000), {voice:a?.voice, language:'it', rate:prefs.rate}).catch(() => {}); }
 const dur = t => Math.max(1, Math.round(plain(t).split(' ').length / 2.6));
@@ -1280,11 +1292,21 @@ function renderSide() {
   else L.innerHTML = settingsHTML();
 }
 /* ---------- Home: solo dati veri, dal diario di oggi e dal cervello ---------- */
-function diarySec(re) {
-  const t = brain?.diario?.testo || '', lines = t.split('\n'), out = [];
-  const i = lines.findIndex(l => /^##\s/.test(l) && re.test(l)); if (i < 0) return out;
-  for (const l of lines.slice(i + 1)) { if (/^##\s/.test(l)) break; if (/^\s*[-*]\s+\S/.test(l)) out.push(l.trim()); }
+function diarySec(re, t = brain?.diario?.testo, lv = 2) {
+  /* voci di elenco sotto il primo titolo di livello lv che corrisponde a re */
+  const lines = String(t || '').split('\n'), out = [], h = new RegExp(`^#{${lv}}\\s`), stop = new RegExp(`^#{1,${lv}}\\s`);
+  const i = lines.findIndex(l => h.test(l) && re.test(l)); if (i < 0) return out;
+  for (const l of lines.slice(i + 1)) { if (stop.test(l)) break; if (/^\s*[-*]\s+\S/.test(l) && !/^\s{2,}/.test(l)) out.push(l.trim()); }
   return out;
+}
+function nextDeadline() {
+  /* la prima scadenza non spuntata da 20-Progetti/scadenze.md */
+  const oggi = brain?.day || ymd(new Date());
+  const rows = String(brain?.scadenze || '').split('\n').map(l => l.match(/^\|\s*(\d{4}-\d{2}-\d{2})\s*\|\s*([^|]+?)\s*\|.*\|\s*([^|]*?)\s*\|\s*$/)).filter(m => m && m[1] >= oggi && !/☑|✅|\bx\b|sì/i.test(m[3]));
+  if (!rows.length) return null;
+  rows.sort((a, b) => a[1] < b[1] ? -1 : 1);
+  const [, d, cosa] = rows[0], days = Math.round((new Date(d + 'T12:00') - new Date(oggi + 'T12:00')) / 864e5);
+  return {cosa: cosa.split(/[:.]/)[0].replace(/\*\*/g, '').trim(), days, data: d.slice(8) + '/' + d.slice(5, 7)};
 }
 const mdLite = t => esc(t.replace(/\[\[([^\]|]+)(\|([^\]]+))?\]\]/g, (_, a, __, b) => b || a).replace(/\[([^\]]+)\]\([^)]+\)/g, '$1').replace(/`/g, '')).replace(/\*\*([^*]+)\*\*/g, '<b>$1</b>');
 function homeAsk(text, now) {
@@ -1299,6 +1321,14 @@ function homeHTML() {
   const ares = CHATS[0];
   const todo = diarySec(/da fare|compiti aperti/i).filter(l => /^\s*[-*]\s+\[ \]/.test(l)).map(l => l.replace(/^\s*[-*]\s+\[ \]\s*/, ''));
   const agenda = diarySec(/agenda/i).map(l => l.replace(/^\s*[-*]\s+/, ''));
+  /* di sera (caselle già rimandate) o prima del brief: la parte «Domani» scritta la sera */
+  let dom = [], domT = '';
+  if (!todo.length) {
+    const isToday = brain.diario?.data === brain.day, own = isToday ? diarySec(/domani/i, brain.diario.testo, 3) : [];
+    if (own.length) { dom = own; domT = 'Domani'; }
+    else { const y = diarySec(/domani/i, isToday ? brain.ieri?.testo : brain.diario?.testo, 3); if (y.length) { dom = y; domT = 'Oggi'; } }
+  }
+  const dl = nextDeadline();
   const qs = briefQs();
   const quick = [['cal','Organizza la mia giornata','Organizza la mia giornata di oggi: agenda, compiti e cosa preparare.'],['mail','Cosa c\'è di nuovo?','Cosa c\'è di nuovo da ieri? Email, messaggi e scadenze, in breve.'],['pen','Prepara una bozza','Mi prepari una bozza di risposta? Ti dico a chi e cosa.'],['book','Aiutami a studiare','Aiutami a ripassare per la prossima verifica.']];
   const lez = ((brain.lezioni || '').match(/^- /gm) || []).length;
@@ -1312,10 +1342,11 @@ function homeHTML() {
   <div class="hquick">${quick.map(([ic, l, p]) => `<button type="button" data-act="hq" data-p="${esc(p)}"><span class="qi">${svg(ic)}</span>${esc(l)}</button>`).join('')}</div>
   ${qs ? `<button type="button" class="hcard hqs" data-id="${esc(ares.id)}"><span class="hh">${svg('ai')}<b>${esc(ares.name)} ti chiede</b><span class="n">${qs.qs.length}</span></span><span class="hsub">${esc(qs.qs[0])}</span></button>` : ''}
   <section class="hcard"><div class="hh">${svg('check')}<b>Da fare oggi</b>${!oggi && brain.diario ? `<span class="dt">diario del ${esc(brain.diario.data.slice(8))}/${esc(brain.diario.data.slice(5, 7))}</span>` : ''}</div>
-    ${todo.length ? `<ul class="htodo">${todo.slice(0, 6).map(t => `<li><button type="button" data-act="hpre" data-p="${esc('Parliamo di questo compito: ' + t.replace(/\*\*/g, '').replace(/\s*\(aperto dal[^)]*\)/, ''))}">${svg('circle')}<span>${mdLite(t)}</span></button></li>`).join('')}</ul>` : `<p class="hnone">${brain.diario ? 'Niente da fare segnato nel diario.' : 'Il brief di oggi non è ancora arrivato.'}</p>`}
+    ${!todo.length && dom.length ? `<p class="hnone">${domT === 'Domani' ? 'Per oggi è tutto. Per domani:' : 'Dal brief di ieri sera:'}</p><ul class="hag">${dom.slice(0, 5).map(t => `<li>${mdLite(t.replace(/^\s*[-*]\s+/, ''))}</li>`).join('')}</ul>` : todo.length ? `<ul class="htodo">${todo.slice(0, 6).map(t => `<li><button type="button" data-act="hpre" data-p="${esc('Parliamo di questo compito: ' + t.replace(/\*\*/g, '').replace(/\s*\(aperto dal[^)]*\)/, ''))}">${svg('circle')}<span>${mdLite(t)}</span></button></li>`).join('')}</ul>` : `<p class="hnone">${brain.diario ? 'Niente da fare segnato nel diario.' : 'Il brief di oggi non è ancora arrivato.'}</p>`}
   </section>
   <section class="hcard"><div class="hh">${svg('cal')}<b>In programma</b></div>
-    ${agenda.length ? `<ul class="hag">${agenda.slice(0, 5).map(t => `<li>${mdLite(t)}</li>`).join('')}</ul>` : `<p class="hnone">Nessun evento in agenda.</p>`}
+    ${agenda.length ? `<ul class="hag">${agenda.slice(0, 5).map(t => `<li>${mdLite(t)}</li>`).join('')}</ul>` : `<p class="hnone">${h < 7 ? 'Il brief del mattino arriva alle 7:00.' : 'Nessun evento in agenda.'}</p>`}
+    ${dl ? `<p class="hdl">${svg('pin')}<span><b>${esc(dl.cosa)}</b> · ${dl.days === 0 ? 'oggi' : dl.days === 1 ? 'domani' : `tra ${dl.days} giorni`} (${esc(dl.data)})</span></p>` : ''}
   </section>
   <section class="hcard"><div class="hh">${svg('people')}<b>Agenti</b><button type="button" class="more" data-act="hagents">Vedi tutti</button></div>
     <div class="hags">${AG.map(c => `<button type="button" data-id="${esc(c.id)}">${avatar(c)}<span>${esc(c.name.split(/\s|&/)[0])}</span></button>`).join('')}</div>
@@ -1451,7 +1482,7 @@ function renderMsgs(force) {
   const box = $('#msgs'), c = byId[cur]; if (!c) { box.innerHTML = ''; return; }
   const near = box.scrollHeight - box.scrollTop - box.clientHeight < 120;
   const prevTop = box.scrollTop;
-  const all = msgs.filter(m => m.chat === cur);
+  const all = msgs.filter(m => m.chat === cur && !HIDE.has(m.id));
   if (shownChat !== cur) { shownChat = cur; showN = 120; known = new Set(all.map(m => m.id)); }
   const list = all.slice(-showN), more = all.length - list.length;
   if (!list.length) {
