@@ -7,7 +7,7 @@
    Le chiavi restano solo su questo dispositivo (localStorage). */
 (() => {
 'use strict';
-const VERSION = '2026.12.24-0445';
+const VERSION = '2026.12.25-0444';
 window.DELTA_VERSION = VERSION;
 const CFG = 'delta-cfg';
 const cfg = (() => { try { return JSON.parse(localStorage.getItem(CFG)) || {}; } catch { return {}; } })();
@@ -183,7 +183,7 @@ async function geminiCall(tier, contents, extra, signal, onText) {
   /* prova i modelli gratuiti uno dopo l'altro: se uno è occupato, finito o non esiste, passa al successivo */
   const m = await models(), q = tier === 'quick';
   const chain = [...new Set([GOOD[q], ...(q ? [m.lite, m.flash] : [m.flash, m.lite]), 'gemini-2.5-flash', 'gemini-2.5-flash-lite'].filter(Boolean))];
-  let last, wait = 0, daily = true;
+  let last, gone, wait = 0, daily = true;
   for (let round = 0; round < 2; round++) {
     for (const model of chain) {
       try { const j = await gen(model, contents, extra, signal, onText, tier); GOOD[q] = model; window.DELTA_MODEL = model; return j; }
@@ -191,12 +191,15 @@ async function geminiCall(tier, contents, extra, signal, onText) {
         if (signal?.aborted || e.code === 'bad_key' || (e.code === 'offline' && (navigator.onLine === false || document.hidden))) throw e;
         if (e.code === 'offline') { last = e; continue; } /* rete caduta un attimo: provo subito il modello dopo */
         if (!(e.status === 429 || e.status >= 500 || e.status === 404 || (e.status === 400 && /model|not supported|not found/i.test(e.raw || '')))) throw e;
+        /* modello spento da Google: lo salto, senza coprire l'errore vero degli altri (limite finito, occupato) */
+        if (e.status === 404 || e.status === 400) { if (!last) gone = e; if (GOOD[q] === model) delete GOOD[q]; continue; }
         last = e; if (e.wait) wait = Math.max(wait, e.wait); if (e.status === 429) { if (!e.daily) daily = false; } else daily = false; if (GOOD[q] === model) delete GOOD[q];
       }
     }
     /* tutti occupati: aspetto quanto chiede Google (max 20 s) e riprovo una volta */
     if (round === 0 && last?.status === 429 && !last.daily && !cfg.openrouter) await SLEEP(Math.min(Math.max(wait, 4), 20) * 1000); else break;
   }
+  last = last || gone;
   if (last && last.status === 429 && daily) last.message = 'limite gratuito di Gemini finito per oggi su tutti i modelli: riparte domani (alle 9 circa, ora italiana)';
   throw last;
 }
