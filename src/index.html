@@ -1334,7 +1334,7 @@ function diarySec(re, t = brain?.diario?.testo, lv = 2) {
 function nextDeadline() {
   /* la prima scadenza non spuntata da 20-Progetti/scadenze.md */
   const oggi = brain?.day || ymd(new Date());
-  const rows = String(brain?.scadenze || '').split('\n').map(l => l.match(/^\|\s*(\d{4}-\d{2}-\d{2})\s*\|\s*([^|]+?)\s*\|.*\|\s*([^|]*?)\s*\|\s*$/)).filter(m => m && m[1] >= oggi && !/☑|✅|\bx\b|sì/i.test(m[3]));
+  const rows = String(brain?.scadenze || '').split('\n').map(l => l.match(/^\|\s*(\d{4}-\d{2}-\d{2})\s*\|\s*([^|]+?)\s*\|.*\|\s*([^|]*?)\s*\|\s*$/)).filter(m => m && m[1] >= oggi && !/^\(in pausa\)/i.test(m[2]) && !/☑|✅|\bx\b|sì/i.test(m[3]));
   if (!rows.length) return null;
   rows.sort((a, b) => a[1] < b[1] ? -1 : 1);
   const [, d, cosa] = rows[0], days = Math.round((new Date(d + 'T12:00') - new Date(oggi + 'T12:00')) / 864e5);
