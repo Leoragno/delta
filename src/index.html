@@ -1352,7 +1352,9 @@ function homeHTML() {
   const h = new Date().getHours(), saluto = h < 5 ? 'Buonanotte' : h < 13 ? 'Buongiorno' : h < 18 ? 'Buon pomeriggio' : 'Buonasera';
   const ares = CHATS[0];
   const todo = diarySec(/da fare|compiti aperti/i).filter(l => /^\s*[-*]\s+\[ \]/.test(l)).map(l => l.replace(/^\s*[-*]\s+\[ \]\s*/, ''));
-  const agenda = diarySec(/agenda/i).map(l => l.replace(/^\s*[-*]\s+/, ''));
+  const diOggi = brain.diario?.data === brain.day, agenda = diOggi ? diarySec(/agenda/i).map(l => l.replace(/^\s*[-*]\s+/, '')) : [];
+  /* senza il brief di oggi non si sa cosa c'è: «nessun evento» si dice solo quando è vero */
+  const noAg = !diOggi ? (h < 7 ? 'Il brief del mattino arriva alle 7:00.' : 'Il brief di oggi non è ancora arrivato.') : /(agenda|calendari\w*)[^.\n]{0,40}\bnon (è stat[ao] |si è potut[ao] )?(lett|legg)/i.test(brain.diario.testo) ? 'Oggi il calendario non è stato letto.' : 'Nessun evento in agenda.';
   /* di sera (caselle già rimandate) o prima del brief: la parte «Domani» scritta la sera */
   let dom = [], domT = '';
   if (!todo.length) {
@@ -1377,7 +1379,7 @@ function homeHTML() {
     ${!todo.length && dom.length ? `<p class="hnone">${domT === 'Domani' ? 'Per oggi è tutto. Per domani:' : 'Dal brief di ieri sera:'}</p><ul class="hag">${dom.slice(0, 5).map(t => `<li>${mdLite(t.replace(/^\s*[-*]\s+/, ''))}</li>`).join('')}</ul>` : todo.length ? `<ul class="htodo">${todo.slice(0, 6).map(t => `<li><button type="button" data-act="hpre" data-p="${esc('Parliamo di questo compito: ' + t.replace(/\*\*/g, '').replace(/\s*\(aperto dal[^)]*\)/, ''))}">${svg('circle')}<span>${mdLite(t)}</span></button></li>`).join('')}</ul>` : `<p class="hnone">${brain.diario ? 'Niente da fare segnato nel diario.' : 'Il brief di oggi non è ancora arrivato.'}</p>`}
   </section>
   <section class="hcard"><div class="hh">${svg('cal')}<b>In programma</b></div>
-    ${agenda.length ? `<ul class="hag">${agenda.slice(0, 5).map(t => `<li>${mdLite(t)}</li>`).join('')}</ul>` : `<p class="hnone">${h < 7 ? 'Il brief del mattino arriva alle 7:00.' : 'Nessun evento in agenda.'}</p>`}
+    ${agenda.length ? `<ul class="hag">${agenda.slice(0, 5).map(t => `<li>${mdLite(t)}</li>`).join('')}</ul>` : `<p class="hnone">${noAg}</p>`}
     ${dl ? `<p class="hdl">${svg('pin')}<span><b>${esc(dl.cosa)}</b> · ${dl.days === 0 ? 'oggi' : dl.days === 1 ? 'domani' : `tra ${dl.days} giorni`} (${esc(dl.data)})</span></p>` : ''}
   </section>
   <section class="hcard"><div class="hh">${svg('people')}<b>Agenti</b><button type="button" class="more" data-act="hagents">Vedi tutti</button></div>
