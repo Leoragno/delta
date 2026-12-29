@@ -547,7 +547,9 @@ def pick_live_model(client):
             s += 2
         if "latest" in n:
             s += 1
-        if re.search(r"translat|tts|thinking|image", n):
+        if re.search(r"live-1(?![.\d])", n) and "duplex" not in n:
+            s += 3  # Gemini Live 1: gratis (20 sessioni al giorno), prende il posto del 2.5 quando chiude
+        if re.search(r"translat|transcri|tts|thinking|image", n):
             s -= 10
         v = re.search(r"(\d+(?:\.\d+)?)", n)
         return (s, float(v.group(1)) if v else 0)
@@ -616,7 +618,7 @@ class Brain:
         app.set_status("Mi collego…")
         tools = [types.Tool(function_declarations=TOOLS)]
         started = False
-        last_err = None
+        last_err = quota_err = None
         model_i = 0
         while not self.stopper.is_set() and model_i < len(models):
             model = models[model_i]
@@ -652,9 +654,13 @@ class Brain:
                         await asyncio.sleep(1.5)
                         continue
                     raise
-                if is_quota(e) or is_key(e):
+                if is_key(e):
                     raise
+                if is_quota(e):
+                    quota_err = quota_err or e  # ogni modello ha il suo limite: provo gli altri prima di arrendermi
                 model_i += 1  # questo modello non va: provo il prossimo
+        if not started and quota_err and not self.stopper.is_set():
+            raise quota_err  # da qui parte la riserva
         if not started and last_err:
             app.log("sistema", f"Diretta non disponibile ({explain(last_err)}).")
         return started
@@ -980,7 +986,7 @@ def or_generate(key, system, hist):
 
 
 def is_quota(e):
-    return "429" in str(e) or "RESOURCE_EXHAUSTED" in str(e)
+    return "429" in str(e) or "RESOURCE_EXHAUSTED" in str(e) or "exceeded your current quota" in str(e)
 
 
 def is_key(e):

@@ -834,8 +834,11 @@ async function loadBrain(progress) {
   const todo = [F_REGOLE, F_MEMORIA, F_LEZIONI, `30-Diario/${ymd(oggi)}.md`, `30-Diario/${ymd(ieri)}.md`, F_SCUOLA, F_SCADENZE, ...files.map(f => f.percorso)];
   const vitali = new Set([F_REGOLE, F_MEMORIA, F_LEZIONI]);
   let done = 0;
+  /* le altre note: se la lettura fallisce (non «non esiste») si tiene la copia di prima e lo si dice, invece di trattarle come vuote */
+  const prima = [brain, store.get('ares-brain')].find(b => b && (!b.repo || b.repo === repo)) || {}, persi = [];
+  const copia = p => p === F_SCUOLA ? prima.scuola : p === F_SCADENZE ? prima.scadenze : [prima.diario, prima.ieri].find(d => d?.testo && p === `30-Diario/${d.data}.md`)?.testo;
   /* per regole, memoria e lezioni il vuoto è accettato solo se il file non esiste: un errore passeggero ferma la lettura e boot tiene la copia di prima */
-  const texts = await Promise.all(todo.map(p => vRead(p).catch(e => { if (vitali.has(p) && !is404(e)) throw e; return ''; }).then(t => { progress(++done / todo.length); return t; })));
+  const texts = await Promise.all(todo.map(p => vRead(p).catch(e => { if (is404(e)) return ''; if (vitali.has(p) || p.startsWith(DIR_AGENTI)) throw e; persi.push(p); return copia(p) || ''; }).then(t => { progress(++done / todo.length); return t; })));
   const agents = [];
   files.forEach((f, i) => {
     const {meta, body} = front(texts[i+7]);
@@ -844,7 +847,7 @@ async function loadBrain(progress) {
       group:meta.gruppo === true, caps:Array.isArray(meta.strumenti) ? meta.strumenti.filter(x => CAPN[x]) : [],
       ask:Array.isArray(meta.esempi) ? meta.esempi : [], role:body.replace(/^#.*\n+/,'').trim()});
   });
-  return {regole:texts[0], memoria:texts[1], lezioni:texts[2], diario:texts[3] ? {data:ymd(oggi), testo:texts[3]} : texts[4] ? {data:ymd(ieri), testo:texts[4]} : null, scuola:texts[5], scadenze:texts[6], ieri:{data:ymd(ieri), testo:texts[4]}, agents, at:Date.now(), day:ymd(oggi)};
+  return {regole:texts[0], memoria:texts[1], lezioni:texts[2], diario:texts[3] ? {data:ymd(oggi), testo:texts[3]} : texts[4] ? {data:ymd(ieri), testo:texts[4]} : null, scuola:texts[5], scadenze:texts[6], ieri:{data:ymd(ieri), testo:texts[4]}, agents, persi, at:Date.now(), day:ymd(oggi)};
 }
 function applyBrain(b) {
   brain = b;
@@ -969,7 +972,7 @@ ${brain.regole || '(file mancante)'}
 === Memoria (${F_MEMORIA}) ===
 ${brain.memoria || '(file mancante)'}
 
-${brain.diario ? `=== Diario del ${brain.diario.data} (30-Diario/${brain.diario.data}.md): brief, agenda e compiti già raccolti ===\n${headTail(brain.diario.testo, 2500)}\n\n` : ''}${brain.scuola ? `=== Scuola (${F_SCUOLA}): orario, verifiche, compiti — priorità n. 1 ===\n${headTail(brain.scuola, 1500)}\n\n` : ''}${brain.scadenze ? `=== Scadenze (${F_SCADENZE}) ===\n${brain.scadenze.slice(0, 2500)}\n\n` : ''}=== Lezioni imparate dai feedback di Leonardo (${F_LEZIONI}) — seguile sempre ===
+${brain.persi?.length ? `ATTENZIONE: in questo momento non sono riuscito a leggere ${brain.persi.join(', ')}. Se ti servono, rileggili con vault_leggi; non dire che sono vuoti.\n\n` : ''}${brain.diario ? `=== Diario del ${brain.diario.data} (30-Diario/${brain.diario.data}.md): brief, agenda e compiti già raccolti ===\n${headTail(brain.diario.testo, 2500)}\n\n` : ''}${brain.scuola ? `=== Scuola (${F_SCUOLA}): orario, verifiche, compiti — priorità n. 1 ===\n${headTail(brain.scuola, 1500)}\n\n` : ''}${brain.scadenze ? `=== Scadenze (${F_SCADENZE}) ===\n${brain.scadenze.slice(0, 2500)}\n\n` : ''}=== Lezioni imparate dai feedback di Leonardo (${F_LEZIONI}) — seguile sempre ===
 ${(brain.lezioni || '(ancora nessuna)').slice(-6000)}
 
 === La squadra ===
@@ -1354,7 +1357,8 @@ function homeHTML() {
   const todo = diarySec(/da fare|compiti aperti/i).filter(l => /^\s*[-*]\s+\[ \]/.test(l)).map(l => l.replace(/^\s*[-*]\s+\[ \]\s*/, ''));
   const diOggi = brain.diario?.data === brain.day, agenda = diOggi ? diarySec(/agenda/i).map(l => l.replace(/^\s*[-*]\s+/, '')) : [];
   /* senza il brief di oggi non si sa cosa c'è: «nessun evento» si dice solo quando è vero */
-  const noAg = !diOggi ? (h < 7 ? 'Il brief del mattino arriva alle 7:00.' : 'Il brief di oggi non è ancora arrivato.') : /(agenda|calendari\w*)[^.\n]{0,40}\bnon (è stat[ao] |si è potut[ao] )?(lett|legg)/i.test(brain.diario.testo) ? 'Oggi il calendario non è stato letto.' : 'Nessun evento in agenda.';
+  const nonLetto = !diOggi && brain.persi?.includes(`30-Diario/${brain.day}.md`);
+  const noAg = nonLetto ? 'Non riesco a leggere il diario di oggi: riprovo tra poco.' : !diOggi ? (h < 7 ? 'Il brief del mattino arriva alle 7:00.' : 'Il brief di oggi non è ancora arrivato.') : /(agenda|calendari\w*)[^.\n]{0,40}\bnon (è stat[ao] |si è potut[ao] )?(lett|legg)/i.test(brain.diario.testo) ? 'Oggi il calendario non è stato letto.' : 'Nessun evento in agenda.';
   /* di sera (caselle già rimandate) o prima del brief: la parte «Domani» scritta la sera */
   let dom = [], domT = '';
   if (!todo.length) {
@@ -1376,7 +1380,7 @@ function homeHTML() {
   <div class="hquick">${quick.map(([ic, l, p]) => `<button type="button" data-act="hq" data-p="${esc(p)}"><span class="qi">${svg(ic)}</span>${esc(l)}</button>`).join('')}</div>
   ${qs ? `<button type="button" class="hcard hqs" data-id="${esc(ares.id)}"><span class="hh">${svg('ai')}<b>${esc(ares.name)} ti chiede</b><span class="n">${qs.qs.length}</span></span><span class="hsub">${esc(qs.qs[0])}</span></button>` : ''}
   <section class="hcard"><div class="hh">${svg('check')}<b>Da fare oggi</b>${!oggi && brain.diario ? `<span class="dt">diario del ${esc(brain.diario.data.slice(8))}/${esc(brain.diario.data.slice(5, 7))}</span>` : ''}</div>
-    ${!todo.length && dom.length ? `<p class="hnone">${domT === 'Domani' ? 'Per oggi è tutto. Per domani:' : 'Dal brief di ieri sera:'}</p><ul class="hag">${dom.slice(0, 5).map(t => `<li>${mdLite(t.replace(/^\s*[-*]\s+/, ''))}</li>`).join('')}</ul>` : todo.length ? `<ul class="htodo">${todo.slice(0, 6).map(t => `<li><button type="button" data-act="hpre" data-p="${esc('Parliamo di questo compito: ' + t.replace(/\*\*/g, '').replace(/\s*\(aperto dal[^)]*\)/, ''))}">${svg('circle')}<span>${mdLite(t)}</span></button></li>`).join('')}</ul>` : `<p class="hnone">${brain.diario ? 'Niente da fare segnato nel diario.' : 'Il brief di oggi non è ancora arrivato.'}</p>`}
+    ${!todo.length && dom.length ? `<p class="hnone">${domT === 'Domani' ? 'Per oggi è tutto. Per domani:' : 'Dal brief di ieri sera:'}</p><ul class="hag">${dom.slice(0, 5).map(t => `<li>${mdLite(t.replace(/^\s*[-*]\s+/, ''))}</li>`).join('')}</ul>` : todo.length ? `<ul class="htodo">${todo.slice(0, 6).map(t => `<li><button type="button" data-act="hpre" data-p="${esc('Parliamo di questo compito: ' + t.replace(/\*\*/g, '').replace(/\s*\(aperto dal[^)]*\)/, ''))}">${svg('circle')}<span>${mdLite(t)}</span></button></li>`).join('')}</ul>` : `<p class="hnone">${brain.diario ? 'Niente da fare segnato nel diario.' : nonLetto ? 'Non riesco a leggere il diario di oggi: riprovo tra poco.' : 'Il brief di oggi non è ancora arrivato.'}</p>`}
   </section>
   <section class="hcard"><div class="hh">${svg('cal')}<b>In programma</b></div>
     ${agenda.length ? `<ul class="hag">${agenda.slice(0, 5).map(t => `<li>${mdLite(t)}</li>`).join('')}</ul>` : `<p class="hnone">${noAg}</p>`}
@@ -2083,8 +2087,15 @@ addEventListener('keydown', e => {
 });
 document.addEventListener('visibilitychange', () => {
   if (document.hidden || !brain || !mcp || refreshing) return;
-  if (brain.day !== ymd(new Date()) || Date.now() - brain.at > 2 * 3600e3) { refreshing = true; boot(true).finally(() => { refreshing = false; }); }
+  rileggi();
 });
+/* rilegge se è cambiato giorno, se sono passate 2 ore, se manca il brief di oggi (dalle 7) o se una nota non si era letta */
+function rileggi() {
+  const eta = Date.now() - brain.at, manca = brain.persi?.length || (new Date().getHours() >= 7 && brain.diario?.data !== brain.day);
+  if (brain.day === ymd(new Date()) && eta <= 2 * 3600e3 && !(manca && eta > 45e3)) return;
+  refreshing = true; boot(true).finally(() => { refreshing = false; });
+}
+setInterval(() => { if (!document.hidden && brain?.persi?.length && mcp && !refreshing && !$('#app').classList.contains('chat')) rileggi(); }, 60e3);
 let refreshing = false;
 document.addEventListener('visibilitychange', () => { if (!document.hidden && cur && $('#app').classList.contains('chat')) { seen[cur] = Date.now(); store.set('ares-seen', seen); renderSide(); } });
 $('#repoForm').addEventListener('submit', e => {
