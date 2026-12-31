@@ -881,20 +881,24 @@ const TOOLS = {
     inputSchema:{type:'object',properties:{da:{type:'string',description:'AAAA-MM-GG'},a:{type:'string',description:'AAAA-MM-GG (inclusa)'}},required:['da','a']},
     async execute(i) {
       /* tutti i calendari (personale, Famiglia, Festività…), non solo il principale */
-      let cals = [{id:'primary', nome:'Personale'}];
+      let cals = [{id:'primary', nome:'Personale'}]; const persi = [];
       try {
         const l = await compose('GOOGLECALENDAR_LIST_CALENDARS', {});
         const items = l?.items || l?.calendars || l?.data?.items || [];
         const ok = items.filter(c => c?.id && !c.hidden && c.selected !== false).map(c => ({id:c.id, nome:c.summaryOverride || c.summary || c.id, primary:!!c.primary}));
         if (ok.length) cals = ok;
-      } catch {}
+      } catch { persi.push('tutti tranne il Personale (elenco dei calendari non riuscito)'); }
+      persi.push(...cals.slice(12).map(c => c.nome));
       const per = await Promise.all(cals.slice(0, 12).map(async c => {
         try {
           const d = await compose('GOOGLECALENDAR_EVENTS_LIST', {calendarId:c.id, timeMin:bound(i.da), timeMax:bound(i.a,true), orderBy:'startTime', singleEvents:true, timeZone:'Europe/Rome', fields:'items(summary,start,end,location,description),nextPageToken'});
+          if (d?.nextPageToken) persi.push((c.primary ? 'Personale' : c.nome) + ' (letti solo i primi eventi)');
           return (d?.items || []).map(e => ({calendario:c.primary ? 'Personale' : c.nome, titolo:e.summary, inizio:e.start?.dateTime||e.start?.date, fine:e.end?.dateTime||e.end?.date, luogo:e.location, note:String(e.description||'').slice(0,200)}));
-        } catch (e) { if (c.id === 'primary' || c.primary) throw e; return []; }
+        } catch (e) { if (c.id === 'primary' || c.primary) throw e; persi.push(c.nome); return []; }
       }));
-      return per.flat().sort((a, b) => String(a.inizio).localeCompare(String(b.inizio)));
+      const eventi = per.flat().sort((a, b) => String(a.inizio).localeCompare(String(b.inizio)));
+      /* «vuoto» e «non letto» sono cose diverse: se manca un calendario l'agente deve dirlo */
+      return persi.length ? {attenzione:'Calendari non letti: ' + persi.join(', ') + '. Dillo a Leonardo e non affermare che è libero.', eventi} : eventi;
     }}],
   bozza: [{name:'bozza_email_crea', description:"Crea una BOZZA in Gmail, senza inviarla. Solo se Leonardo chiede di scrivere o rispondere a qualcuno.",
     inputSchema:{type:'object',properties:{a:{type:'string',description:'Email del destinatario'},oggetto:{type:'string'},testo:{type:'string'}},required:['a','oggetto','testo']},
@@ -951,11 +955,13 @@ function askTool(a, chatId) {
 const toolsFor = (a, chatId, canAsk) => [...a.caps.filter(k => TOOLS[k]).flatMap(k => TOOLS[k]), ...(canAsk && a.caps.includes('agenti') ? [askTool(a, chatId)] : [])];
 
 /* ---------- prompt: solo dal second brain ---------- */
+/* la data davanti all'ora quando il messaggio non è di oggi: un «domani» di dieci giorni fa non è domani */
+const giorno = ts => ymd(new Date(ts)) === ymd(new Date()) ? '' : new Date(ts).toLocaleDateString('it-IT', {weekday:'short', day:'2-digit', month:'2-digit', year:'numeric'}) + ' ';
 function transcript(chatId, n=30) {
   return msgs.filter(m => m.chat === chatId && !HIDE.has(m.id)).slice(-n).map(m => {
     const who = m.role === 'user' ? 'Leonardo' : m.role === 'relay' ? `(${byId[m.from]?.name} scrive a ${byId[m.to]?.name})` : (byId[m.from]?.name || 'Agente');
     const pre = (m.fwd ? `(inoltra un messaggio di ${m.fwd.name}: «${m.fwd.text}») ` : '') + (m.reply ? `(in risposta a ${m.reply.name}: «${m.reply.text}») ` : '') + (m.img ? '[foto allegata] ' : '') + (m.file ? (m.text ? `[file audio «${m.file}», trascritto:] ` : `[file audio «${m.file}»: non sono riuscito a trascriverlo, chiedi a Leonardo cosa contiene] `) : m.voice ? (m.text ? '[messaggio vocale] ' : '[messaggio vocale senza trascrizione: non sai cosa dice, chiedilo a Leonardo] ') : '');
-    return `[${hm(m.ts)}] ${who}: ${pre}${m.text || ''}`;
+    return `[${giorno(m.ts)}${hm(m.ts)}] ${who}: ${pre}${m.text || ''}`;
   }).join('\n');
 }
 function prompt(a, chatId, extra='') {
@@ -992,7 +998,7 @@ Scrivi come in una chat di messaggi: breve, in italiano. Puoi usare **grassetto*
 Adesso è ${now.toLocaleDateString('it-IT',{weekday:'long',day:'numeric',month:'long',year:'numeric'})}, ore ${hm(now)}. Oggi = ${ymd(now)}.
 ${chatId && byId[chatId]?.group ? `Sei nel gruppo "${byId[chatId].name}": rispondi solo per la tua parte, in poche righe, senza ripetere gli altri.` : 'Sei in una chat privata con Leonardo.'}
 ${extra}
-Conversazione finora:
+Conversazione finora (tra parentesi quadre l'ora; se il messaggio non è di oggi c'è anche la data, e i suoi «oggi» e «domani» si contano da quel giorno):
 ${transcript(chatId)}
 
 Rispondi ora come ${a.name}, con il solo testo del messaggio.`;
