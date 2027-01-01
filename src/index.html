@@ -978,7 +978,7 @@ ${brain.regole || '(file mancante)'}
 === Memoria (${F_MEMORIA}) ===
 ${brain.memoria || '(file mancante)'}
 
-${brain.persi?.length ? `ATTENZIONE: in questo momento non sono riuscito a leggere ${brain.persi.join(', ')}. Se ti servono, rileggili con vault_leggi; non dire che sono vuoti.\n\n` : ''}${brain.diario ? `=== Diario del ${brain.diario.data} (30-Diario/${brain.diario.data}.md): brief, agenda e compiti già raccolti ===\n${headTail(brain.diario.testo, 2500)}\n\n` : ''}${brain.scuola ? `=== Scuola (${F_SCUOLA}): orario, verifiche, compiti — priorità n. 1 ===\n${headTail(brain.scuola, 1500)}\n\n` : ''}${brain.scadenze ? `=== Scadenze (${F_SCADENZE}) ===\n${brain.scadenze.slice(0, 2500)}\n\n` : ''}=== Lezioni imparate dai feedback di Leonardo (${F_LEZIONI}) — seguile sempre ===
+${brain.persi?.length ? `ATTENZIONE: in questo momento non sono riuscito a leggere ${brain.persi.join(', ')}. Se ti servono, rileggili con vault_leggi; non dire che sono vuoti.\n\n` : ''}${brain.diario ? `=== Diario del ${brain.diario.data} (30-Diario/${brain.diario.data}.md): brief, agenda e compiti già raccolti ===\n${headTail(brain.diario.testo, 2500)}\n\n` : ''}${brain.scuola ? `=== Scuola (${F_SCUOLA}): orario, verifiche, compiti — priorità n. 1 ===\n${headTail(brain.scuola, 1500)}\n\n` : ''}${brain.scadenze ? `=== Scadenze (${F_SCADENZE}) ===\n${scadenzeVive()}\n\n` : ''}=== Lezioni imparate dai feedback di Leonardo (${F_LEZIONI}) — seguile sempre ===
 ${(brain.lezioni || '(ancora nessuna)').slice(-6000)}
 
 === La squadra ===
@@ -1340,6 +1340,16 @@ function diarySec(re, t = brain?.diario?.testo, lv = 2) {
   const i = lines.findIndex(l => h.test(l) && re.test(l)); if (i < 0) return out;
   for (const l of lines.slice(i + 1)) { if (stop.test(l)) break; if (/^\s*[-*]\s+\S/.test(l) && !/^\s{2,}/.test(l)) out.push(l.trim()); }
   return out;
+}
+/* le scadenze per gli agenti: fuori quelle spuntate, in pausa o passate da più di 7 giorni; se si taglia lo stesso, lo si dice */
+function scadenzeVive(max = 2500) {
+  const lim = new Date(); lim.setDate(lim.getDate() - 7); let tolte = 0;
+  const t = String(brain?.scadenze || '').split('\n').filter(l => {
+    const m = l.match(/^\|\s*(\d{4}-\d{2}-\d{2})\s*\|\s*([^|]+?)\s*\|.*\|\s*([^|]*?)\s*\|\s*$/);
+    const via = m && (m[1] < ymd(lim) || /^\(in pausa\)/i.test(m[2]) || /☑|✅|\bx\b|sì/i.test(m[3])); if (via) tolte++; return !via;
+  }).join('\n').trim();
+  const fine = t.length > max ? t.lastIndexOf('\n', max) : -1;
+  return (fine > 0 ? t.slice(0, fine) : t.slice(0, max)) + (t.length > max ? `\n[ATTENZIONE: elenco tagliato, le altre scadenze sono in ${F_SCADENZE}: leggilo con vault_leggi]` : '') + (tolte ? `\n(${tolte} tra passate, fatte o in pausa non mostrate: sono in ${F_SCADENZE})` : '');
 }
 function nextDeadline() {
   /* la prima scadenza non spuntata da 20-Progetti/scadenze.md */
@@ -1823,8 +1833,9 @@ $('#ibody').addEventListener('click', async e => {
     if (!$('#info').hidden) renderInfo();
   }
 });
+/* date intere, non «Ieri»: queste note si rileggono giorni dopo */
 function chatMd(list) {
-  return list.map(m => `**${m.role === 'user' ? 'Leonardo' : byId[m.from]?.name || m.from}** (${dayLabel(m.ts)} ${hm(m.ts)})${m.star ? ' ⭐' : ''}\n${m.reply ? `> ${m.reply.name}: ${plain(m.reply.text || '').slice(0, 200)}\n` : ''}${m.fwd ? `> Inoltrato da ${m.fwd.name}: ${plain(m.fwd.text || '').slice(0, 300)}\n` : ''}${[m.img ? '(foto)' : '', m.voice ? (m.text ? '(vocale)' : '(vocale senza trascrizione)') : ''].filter(Boolean).join(' ')}${m.img || m.voice ? ' ' : ''}${m.text || ''}\n`).join('\n');
+  return list.map(m => `**${m.role === 'user' ? 'Leonardo' : byId[m.from]?.name || m.from}** (${ymd(new Date(m.ts))} ${hm(m.ts)})${m.star ? ' ⭐' : ''}\n${m.reply ? `> ${m.reply.name}: ${plain(m.reply.text || '').slice(0, 200)}\n` : ''}${m.fwd ? `> Inoltrato da ${m.fwd.name}: ${plain(m.fwd.text || '').slice(0, 300)}\n` : ''}${[m.img ? '(foto)' : '', m.voice ? (m.text ? '(vocale)' : '(vocale senza trascrizione)') : ''].filter(Boolean).join(' ')}${m.img || m.voice ? ' ' : ''}${m.text || ''}\n`).join('\n');
 }
 /* Salvataggio automatico: le chat nuove finiscono in 00-Inbox/chat/ (un file al giorno per chat),
    così la revisione notturna e i brief possono imparare dalle conversazioni. */
