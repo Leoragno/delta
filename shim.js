@@ -7,7 +7,7 @@
    Le chiavi restano solo su questo dispositivo (localStorage). */
 (() => {
 'use strict';
-const VERSION = '2027.01.01-0442';
+const VERSION = '2027.01.02-0442';
 window.DELTA_VERSION = VERSION;
 const CFG = 'delta-cfg';
 const cfg = (() => { try { return JSON.parse(localStorage.getItem(CFG)) || {}; } catch { return {}; } })();
@@ -676,9 +676,9 @@ if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.
   let reloading = false;
   navigator.serviceWorker.addEventListener('controllerchange', () => {
     if (!had || reloading) return;
-    /* nuova versione pronta: ricarico solo se non stai scrivendo o registrando */
+    /* nuova versione pronta: ricarico solo se non stai scrivendo o registrando, e nessun agente sta rispondendo */
     const go = () => { reloading = true; sessionStorage.setItem('delta-updated', '1'); location.reload(); };
-    const busy = () => (document.getElementById('inp')?.value || '').trim() || !document.getElementById('rec')?.hidden || !document.getElementById('call')?.hidden;
+    const busy = () => window.deltaOccupata?.() || (document.getElementById('inp')?.value || '').trim() || !document.getElementById('rec')?.hidden || !document.getElementById('call')?.hidden;
     if (!busy()) go(); else { const t = setInterval(() => { if (!busy()) { clearInterval(t); go(); } }, 3000); }
   });
 }

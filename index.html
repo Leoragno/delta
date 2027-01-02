@@ -1183,6 +1183,8 @@ async function send() {
   if (byId[chatId].group) await groupReply(chatId, images); else await agentReply(byId[chatId], chatId, images);
 }
 function stop(chatId) { stopped[chatId] = true; ctrls[chatId]?.abort(); }
+/* l'aggiornamento automatico aspetta: una risposta in corso o una foto pronta andrebbero perse */
+window.deltaOccupata = () => Object.values(busy).some(Boolean) || !!pend.img || autoSaving;
 async function regen(chatId) {
   if (busy[chatId]) return;
   const list = msgs.filter(m => m.chat === chatId);
@@ -1381,7 +1383,11 @@ function homeHTML() {
   if (!todo.length) {
     const isToday = brain.diario?.data === brain.day, own = isToday ? diarySec(/domani/i, brain.diario.testo, 3) : [];
     if (own.length) { dom = own; domT = 'Domani'; }
-    else { const y = diarySec(/domani/i, isToday ? brain.ieri?.testo : brain.diario?.testo, 3); if (y.length) { dom = y; domT = 'Oggi'; } }
+    else if (!isToday) {
+      /* scritto ieri sera: «Domani» è oggi, e i «tra N giorni» sono vecchi (la scadenza giusta è nella scheda sotto) */
+      const y = diarySec(/domani/i, brain.diario?.testo, 3).filter(l => !/\btra \d+ giorn/i.test(l)).map(l => l.replace(/^(\s*[-*]\s+(?:\*\*)?)domani\b/i, '$1Oggi'));
+      if (y.length) { dom = y; domT = 'Oggi'; }
+    }
   }
   const dl = nextDeadline();
   const qs = briefQs();
@@ -1567,7 +1573,8 @@ function renderMsgs(force) {
     known.add(m.id);
   });
   const lm = list[list.length-1];
-  if (!busy[cur] && (lm.role === 'err' || (lm.role === 'agent' && lm.cut))) html += `<div class="ag-act"><button type="button" data-regen>${svg('redo')} ${lm.role === 'err' ? 'Riprova' : 'Rigenera'}</button></div>`;
+  const appesa = lm.role === 'user' && Date.now() - lm.ts > 5000 && Date.now() - lm.ts < 12 * 3600e3; /* app chiusa prima della risposta */
+  if (!busy[cur] && (lm.role === 'err' || appesa || (lm.role === 'agent' && lm.cut))) html += `<div class="ag-act"><button type="button" data-regen>${svg('redo')} ${lm.role === 'err' ? 'Riprova' : appesa ? 'Riprendi la risposta' : 'Rigenera'}</button></div>`;
   box.innerHTML = (more > 0 ? '' : banner(c)) + html + qCard(c) + '<div id="typ"></div>';
   if (force || stickBottom || near) { box.scrollTop = box.scrollHeight; newBelow = 0; }
   else { box.scrollTop = prevTop; newBelow++; }

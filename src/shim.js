@@ -676,9 +676,9 @@ if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.
   let reloading = false;
   navigator.serviceWorker.addEventListener('controllerchange', () => {
     if (!had || reloading) return;
-    /* nuova versione pronta: ricarico solo se non stai scrivendo o registrando */
+    /* nuova versione pronta: ricarico solo se non stai scrivendo o registrando, e nessun agente sta rispondendo */
     const go = () => { reloading = true; sessionStorage.setItem('delta-updated', '1'); location.reload(); };
-    const busy = () => (document.getElementById('inp')?.value || '').trim() || !document.getElementById('rec')?.hidden || !document.getElementById('call')?.hidden;
+    const busy = () => window.deltaOccupata?.() || (document.getElementById('inp')?.value || '').trim() || !document.getElementById('rec')?.hidden || !document.getElementById('call')?.hidden;
     if (!busy()) go(); else { const t = setInterval(() => { if (!busy()) { clearInterval(t); go(); } }, 3000); }
   });
 }
